@@ -36,6 +36,9 @@ let cachedDiagWeather = null;
 /** Currently selected Diagnostics feed tab id (`'blended' | 'open-meteo' | 'openweathermap'`). */
 let activeDiagFeedId = 'blended';
 
+/** Monotonic token incremented on window reset so stale async lookups cannot overwrite reverted fields. */
+let formSessionGen = 0;
+
 document.addEventListener('DOMContentLoaded', () => {
     initializeApp();
 });
@@ -335,16 +338,30 @@ async function saveCurrentSettings() {
  * Hydrates form values from persisted backend configuration and initializes background pollers.
  */
 async function hydrateInitialState() {
+    const gen = formSessionGen;
+
+    window.api.onBusylightStatus((connected) => {
+        updateHardwareStatus(connected);
+    });
+    window.api.onSettingsWindowClosed(() => {
+        resetSettingsWindow();
+    });
+    window.api.onSettingsWindowOpened(() => {
+        resetSettingsWindow();
+    });
+
     const [settings, weather, isConnected] = await Promise.all([
         window.api.getSettings(),
         window.api.getWeatherState(),
         window.api.getBusylightStatus(),
     ]);
 
-    populateFormFromSettings(settings, weather);
-    setDirtyState(false);
+    if (gen === formSessionGen) {
+        populateFormFromSettings(settings, weather);
+        renderSunTimes(weather);
+        setDirtyState(false);
+    }
     updateHardwareStatus(isConnected);
-    updateSunTimes();
 
     // Keep live sunset/sunrise display and hardware status updated while window stays open.
     setInterval(async () => {
@@ -352,10 +369,6 @@ async function hydrateInitialState() {
         const connected = await window.api.getBusylightStatus();
         updateHardwareStatus(connected);
     }, STATUS_POLL_INTERVAL_MS);
-
-    window.api.onBusylightStatus((connected) => {
-        updateHardwareStatus(connected);
-    });
 }
 
 // =============================================================================
@@ -376,12 +389,15 @@ function setLocationStatus(text, color) {
  * Queries the backend IP geolocation service and populates the disabled location preview.
  */
 async function detectAndPopulateLocation() {
+    const gen = formSessionGen;
     dom.location.placeholder = 'Detecting location...';
     dom.location.value = 'Detecting location...';
     setLocationStatus('Detecting location...', '#666');
 
     try {
         const detected = await window.api.detectLocation();
+        if (gen !== formSessionGen || !dom.autoLocation.checked) return;
+
         if (detected && detected.city) {
             dom.location.value = `${detected.city}, ${detected.country}`;
             setLocationStatus('✔ Location detected', '#28a745');
@@ -391,6 +407,7 @@ async function detectAndPopulateLocation() {
         }
     } catch (e) {
         console.error(e);
+        if (gen !== formSessionGen || !dom.autoLocation.checked) return;
         dom.location.value = '';
         setLocationStatus('Detection failed', 'red');
     }
@@ -403,9 +420,12 @@ async function validateLocationInput() {
     const loc = dom.location.value.trim();
     if (dom.autoLocation.checked || !loc || loc === 'Detecting location...') return;
 
+    const gen = formSessionGen;
     setLocationStatus('Validating...', '#666');
 
     const result = await window.api.validateLocation(loc);
+    if (gen !== formSessionGen || dom.autoLocation.checked) return;
+
     if (result.valid) {
         dom.location.value = result.name;
         setLocationStatus('✔ Location OK', '#28a745');
@@ -438,7 +458,9 @@ function attachSettingsListeners() {
     });
 
     dom.location.addEventListener('input', markDirty);
-    dom.location.addEventListener('blur', validateLocationInput);
+    dom.location.addEventListener('blur', () => {
+        if (isDirty) validateLocationInput();
+    });
     dom.location.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') validateLocationInput();
     });
@@ -496,19 +518,44 @@ function attachSettingsListeners() {
     dom.saveButton.addEventListener('click', async () => {
         await saveCurrentSettings();
         setDirtyState(false);
+        if (dom.apiKeyHelp) dom.apiKeyHelp.style.display = 'none';
         await window.api.closeSettings();
     });
 
     dom.closeButton.addEventListener('click', async () => {
-        const [persistedSettings, weather] = await Promise.all([
-            window.api.getSettings(),
-            window.api.getWeatherState(),
-        ]);
-        populateFormFromSettings(persistedSettings, weather);
-        setLocationStatus('', '#666');
-        setDirtyState(false);
         await window.api.closeSettings();
+        await resetSettingsWindow();
     });
+}
+
+/**
+ * Resets the Settings window back to the main Configuration view and discards any unapplied
+ * edits, exiting Diagnostics Mode and cancelling stale in-flight location lookups.
+ * @returns {Promise<void>}
+ */
+async function resetSettingsWindow() {
+    const gen = ++formSessionGen;
+
+    setDirtyState(false);
+    exitDiagnosticsUI(true);
+    if (dom.apiKeyHelp) dom.apiKeyHelp.style.display = 'none';
+    setLocationStatus('', '#666');
+
+    // Clear active focus after `isDirty` is false so blurring location won't trigger validation.
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+        document.activeElement.blur();
+    }
+
+    const [persistedSettings, weather] = await Promise.all([
+        window.api.getSettings(),
+        window.api.getWeatherState(),
+    ]);
+    if (gen !== formSessionGen) return;
+
+    populateFormFromSettings(persistedSettings, weather);
+    renderSunTimes(weather);
+    setLocationStatus('', '#666');
+    setDirtyState(false);
 }
 
 // =============================================================================
@@ -577,10 +624,11 @@ function updateHardwareStatus(connected) {
 }
 
 /**
- * Fetches cached sunrise/sunset UTC timestamps and renders them in the user's local timezone.
+ * Renders cached sunrise/sunset UTC timestamps in the user's local timezone and updates layout.
+ * @param {Object | null} weather Cached `WeatherState` snapshot from backend.
  */
-async function updateSunTimes() {
-    const weather = await window.api.getWeatherState();
+function renderSunTimes(weather) {
+    if (!dom.sunTimes) return;
     if (weather && weather.sunTimes && weather.sunTimes.sunrise) {
         const fmt = (iso) => {
             if (!iso) return '--:--';
@@ -591,8 +639,18 @@ async function updateSunTimes() {
         dom.sunTimes.innerHTML =
             `<span>Next sunset: <strong>${nextSunset}</strong></span>` +
             `<span>Next sunrise: <strong>${nextSunrise}</strong></span>`;
-        updateUIState();
+    } else {
+        dom.sunTimes.innerHTML = '';
     }
+    updateUIState();
+}
+
+/**
+ * Fetches cached sunrise/sunset UTC timestamps and renders them in the user's local timezone.
+ */
+async function updateSunTimes() {
+    const weather = await window.api.getWeatherState();
+    renderSunTimes(weather);
 }
 
 /**
@@ -741,12 +799,14 @@ function renderDiagnosticsWeather(weather, feedId = 'blended') {
  * Loads connected USB HID metadata and current cached weather/forecast data into Diagnostics.
  */
 async function loadDiagnostics() {
+    const gen = formSessionGen;
     dom.diagDeviceInfo.textContent = 'Loading...';
     try {
         const [info, isConnected] = await Promise.all([
             window.api.getDeviceInfo(),
             window.api.getBusylightStatus(),
         ]);
+        if (gen !== formSessionGen) return;
         updateHardwareStatus(isConnected);
 
         if (info) {
@@ -760,6 +820,7 @@ async function loadDiagnostics() {
             dom.diagDeviceInfo.textContent = 'No Busylight device connected.';
         }
     } catch (e) {
+        if (gen !== formSessionGen) return;
         dom.diagDeviceInfo.textContent = 'Error fetching device info.';
         console.error(e);
     }
@@ -768,16 +829,35 @@ async function loadDiagnostics() {
     dom.diagWeatherInfo.textContent = 'Fetching weather data...';
 
     try {
-        cachedDiagWeather = await window.api.getWeatherState();
+        const weather = await window.api.getWeatherState();
+        if (gen !== formSessionGen) return;
+        cachedDiagWeather = weather;
         activeDiagFeedId = 'blended';
         renderDiagnosticsWeather(cachedDiagWeather, activeDiagFeedId);
     } catch (e) {
+        if (gen !== formSessionGen) return;
         if (dom.diagFeedTabs) dom.diagFeedTabs.style.display = 'none';
         dom.diagWeatherInfo.textContent = 'Error fetching weather data.';
         console.error(e);
     }
 
     syncWindowSize();
+}
+
+/**
+ * Exits Diagnostics Mode UI and resets manual test controls back to defaults.
+ * @param {boolean} [notifyBackend=true] Whether to notify the backend if manual mode was active.
+ */
+function exitDiagnosticsUI(notifyBackend = true) {
+    const wasManualMode = Boolean(dom.diagManualMode && dom.diagManualMode.checked);
+    if (dom.diagnosticsView) dom.diagnosticsView.style.display = 'none';
+    if (dom.mainSettings) dom.mainSettings.style.display = 'block';
+    if (dom.diagManualMode) dom.diagManualMode.checked = false;
+    if (dom.diagPulse) dom.diagPulse.checked = false;
+    updateManualModeUI();
+    if (notifyBackend && wasManualMode) {
+        window.api.setManualMode(false);
+    }
 }
 
 /**
@@ -791,11 +871,7 @@ function toggleDiagnostics(show) {
         loadDiagnostics();
         dom.diagTemp.dispatchEvent(new Event('input'));
     } else {
-        dom.diagnosticsView.style.display = 'none';
-        dom.mainSettings.style.display = 'block';
-        dom.diagManualMode.checked = false;
-        updateManualModeUI();
-        window.api.setManualMode(false);
+        exitDiagnosticsUI(true);
     }
 
     syncWindowSize();

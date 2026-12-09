@@ -203,10 +203,7 @@ pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Err
                 let _ = app.emit("refresh_weather", ());
             }
             "settings" => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                crate::show_settings_window(app);
             }
             "autostart" => {
                 let al = app.autolaunch();
@@ -240,10 +237,7 @@ pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Err
                 ..
             } => {
                 let app = tray.app_handle();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
+                crate::show_settings_window(app);
             }
             _ => {}
         })

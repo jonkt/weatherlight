@@ -8,15 +8,15 @@ This document is optimized for AI agents and future engineers developing and mai
 
 | Path | Responsibility | Key Entrypoints / Symbols |
 |---|---|---|
-| `src-tauri/src/lib.rs` | App lifecycle, scheduler, Tauri IPC bridge | `AppState`, `run()`, `update_weather_pipeline()`, `format_tray_tooltip()`, `apply_lighting_target()` |
+| `src-tauri/src/lib.rs` | App lifecycle, scheduler, Tauri IPC bridge | `AppState`, `run()`, `update_weather_pipeline()`, `format_tooltip_temp_line()`, `format_tray_tooltip()`, `apply_lighting_target()`, `set_manual_mode_state()`, `show_settings_window()` |
 | `src-tauri/src/color.rs` | `-50°C..+70°C` palette, interpolation, hex parsing | `COLOR_SCALE`, `calculate_weather_color()`, `hex_to_rgb()`, `hex_to_rgba()` |
 | `src-tauri/src/models.rs` | Shared camelCase JSON DTOs across IPC | `SunTimes`, `WeatherState`, `ProviderFeedSnapshot`, `ForecastItem`, `LocationDetectResult`, `LocationValidationResult`, `DeviceInfoResult`, `ManualState` |
 | `src-tauri/src/config.rs` | Persistent config (`config.json`) & unit conversion | `AppConfig`, `AppConfig::requires_api_key()`, `load_config()`, `save_config()`, `get_config_path()`, `AppConfig::format_temperature()` |
 | `src-tauri/src/busylight.rs` | USB HID packet driver & 30 FPS pulse worker | `Busylight`, `BusylightController`, `PulseState`, `compute_pulse_power_bounds()`, `compute_pulse_frame()`, `scale_color_with_power()` |
 | `src-tauri/src/weather.rs` | IP geolocation, geocoding, Open-Meteo / OWM / Smart Blend feeds | `WeatherService`, `blend_weather_states()`, `blend_precip_prob()`, `blend_precip_rate()`, `evaluate_forecast_precip()`, `format_relative_clock()`, `evaluate_night_state()`, `check_is_night_at()`, `check_is_custom_night_at()`, `parse_hhmm_time()`, `horizon_hours_openmeteo()`, `horizon_blocks_owm()`, `is_precip_triggered()`, `classify_precip_label()`, `format_precip_alert()` |
 | `src-tauri/src/tray.rs` | System tray menu, autostart sync, 16x16 RGBA icon | `create_tray()`, `update_tray_tooltip()`, `encode_wide_sz_tip()`, `update_tray_icon()`, `render_tray_icon_rgba()` |
-| `src/api.js` | Frontend `window.api` Tauri IPC wrapper | `getSettings`, `saveSettings`, `applyManualState`, `onBusylightStatus`, etc. |
-| `src/settings.html` & `src/settings.js` | Settings & Diagnostics WebView UI | DOM IDs preserved for bindings; single `ResizeObserver`; 5-section modular layout |
+| `src/api.js` | Frontend `window.api` Tauri IPC wrapper | `getSettings`, `saveSettings`, `applyManualState`, `onBusylightStatus`, `onSettingsWindowClosed`, `onSettingsWindowOpened`, etc. |
+| `src/settings.html` & `src/settings.js` | Settings & Diagnostics WebView UI | DOM IDs preserved for bindings; single `ResizeObserver`; `resetSettingsWindow()` + `formSessionGen` lifecycle guard; 5-section modular layout |
 
 ---
 
@@ -34,7 +34,7 @@ This document is optimized for AI agents and future engineers developing and mai
 
 3. **Autostart & App Lifecycle**:
    - Managed via `tauri-plugin-autostart` and `AppConfig::auto_start`.
-   - Window close (`CloseRequested`) hides the Settings window (`window.hide()`, `api.prevent_close()`), and app `ExitRequested` prevents exit so the tray service stays resident. Only the tray `Quit` item invokes `std::process::exit(0)`.
+   - Window close (`CloseRequested`) hides the Settings window (`window.hide()`, `api.prevent_close()`), resets Diagnostics manual override via `set_manual_mode_state(..., false)`, and emits `"settings-window-closed"`; `show_settings_window()` emits `"settings-window-opened"` only when transitioning from hidden so `settings.js` returns to the main Configuration view and discards unapplied edits on `X`/reopen without wiping edits when refocusing an already-visible window. App `ExitRequested` prevents exit so the tray service stays resident; only the tray `Quit` item invokes `std::process::exit(0)`.
    - Frontend saves (`settings.js`) merge over the latest `getSettings()` snapshot so tray-toggled `autoStart` is never clobbered.
 
 4. **Binary Footprint**:
@@ -84,7 +84,7 @@ This document is optimized for AI agents and future engineers developing and mai
 
 1. **Automated Rust Unit Tests (`cargo test`)**:
    - Run `cargo test` inside `z:\projects\weatherlight\src-tauri`.
-   - Covers `color.rs` (hex parsing, extreme clamping, `29.3°C` rounding), `config.rs` (defaults, partial JSON deserialization, `requires_api_key`, `°C`/`°F` math), `busylight.rs` (`0..=100` hardware PWM ceiling, `40°C`/`-19°C`/`29.3°C` pulse curves free of `1..=12` flicker zone, ratio cap, `degamma` monotonicity), `weather.rs` (GMT timestamps, wrapped UTC day/night checks, OWM/Open-Meteo horizons, precipitation thresholds/intensity classification/day-qualified `until`/`at`, phase transitions, `"Rain"`/`"Light rain"` symmetry, and `indefinitely` alert formatting, `"both"` Smart Blend alignment & consensus probability weighting), `tray.rs` (16x16 geometry, corner transparency, night-mode stars, 128-WCHAR `NOTIFYICONDATAW` size & UTF-16 `szTip` packing), and `lib.rs` (stacked tooltip formatting including >64-char preservation, 127-UTF-16 truncation guard, Fahrenheit, precipitation alerts & `-0°C` guard).
+   - Covers `color.rs` (hex parsing, extreme clamping, `29.3°C` rounding), `config.rs` (defaults, partial JSON deserialization, `requires_api_key`, `°C`/`°F` math), `busylight.rs` (`0..=100` hardware PWM ceiling, `40°C`/`-19°C`/`29.3°C` pulse curves free of `1..=12` flicker zone, ratio cap, `degamma` monotonicity), `weather.rs` (GMT timestamps, wrapped UTC day/night checks, OWM/Open-Meteo horizons, precipitation thresholds/intensity classification/day-qualified `until`/`at`, phase transitions, `"Rain"`/`"Light rain"` symmetry, and `indefinitely` alert formatting, `"both"` Smart Blend alignment & consensus probability weighting), `tray.rs` (16x16 geometry, corner transparency, night-mode stars, 128-WCHAR `NOTIFYICONDATAW` size & UTF-16 `szTip` packing), and `lib.rs` (stacked tooltip formatting including horizon-aware temp labels via `format_tooltip_temp_line`, >64-char preservation, 127-UTF-16 truncation guard, Fahrenheit, precipitation alerts & `-0°C` guard).
    - Reference fixtures in root: `Temperature Color Mappings.txt`, `supported.json`, and `generate_scale.js`.
 
 2. **Live Dev / Release Verification**:

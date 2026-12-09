@@ -34,6 +34,26 @@ window.api = {
     closeSettings: () => invoke('close_settings'),
 
     /**
+     * Subscribes to `"settings-window-closed"` events emitted when the Settings window closes via X.
+     * @param {() => void} callback Handler invoked when the window is hidden by close request.
+     * @returns {Promise<Function>} Tauri unlisten handle.
+     */
+    onSettingsWindowClosed: (callback) =>
+        listen('settings-window-closed', () => {
+            callback();
+        }),
+
+    /**
+     * Subscribes to `"settings-window-opened"` events emitted when Settings opens from hidden.
+     * @param {() => void} callback Handler invoked when the hidden window is reopened.
+     * @returns {Promise<Function>} Tauri unlisten handle.
+     */
+    onSettingsWindowOpened: (callback) =>
+        listen('settings-window-opened', () => {
+            callback();
+        }),
+
+    /**
      * Resizes the Settings WebView height to fit its visible content cleanly.
      * @param {number} height Target logical height in pixels.
      * @returns {Promise<void>}

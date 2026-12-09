@@ -136,6 +136,40 @@ async fn get_busylight_status(state: State<'_, AppState>) -> Result<bool, String
     Ok(state.busylight.is_connected())
 }
 
+/// Updates Diagnostics manual override mode and immediately restores live weather lighting when exiting.
+fn set_manual_mode_state(app: &AppHandle, state: &AppState, enabled: bool) {
+    let was_manual = state.busylight.is_manual_mode();
+    state.busylight.set_manual_mode(enabled);
+    emit_busylight_status(app, &state.busylight);
+
+    if !enabled && was_manual {
+        let config = state.config.lock().unwrap().clone();
+        let cached_weather = state.weather_state.lock().unwrap().clone();
+        if let Some(weather) = cached_weather {
+            apply_weather_state_outputs(app, state, &config, &weather);
+        }
+
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            update_weather_pipeline(&app_clone).await;
+        });
+    }
+}
+
+/// Reveals and focuses the Settings window, notifying the frontend only when opening from hidden
+/// so focusing an already-visible window preserves any in-progress form edits.
+pub(crate) fn show_settings_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let was_visible = window.is_visible().unwrap_or(false);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if !was_visible {
+            let _ = app.emit("settings-window-opened", ());
+        }
+    }
+}
+
 /// Toggles Diagnostics manual test override mode.
 ///
 /// When disabled (`enabled == false`), triggers an immediate weather pipeline run so the
@@ -146,14 +180,7 @@ async fn set_manual_mode(
     state: State<'_, AppState>,
     app: AppHandle,
 ) -> Result<(), String> {
-    state.busylight.set_manual_mode(enabled);
-    emit_busylight_status(&app, &state.busylight);
-
-    if !enabled {
-        tauri::async_runtime::spawn(async move {
-            update_weather_pipeline(&app).await;
-        });
-    }
+    set_manual_mode_state(&app, &state, enabled);
     Ok(())
 }
 
@@ -207,10 +234,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             // Focus the existing Settings window instead of spawning a second tray instance.
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.show();
-                let _ = window.set_focus();
-            }
+            show_settings_window(app);
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -218,10 +242,15 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
-            // Intercept the window close ("X") button so WeatherLight stays running in the tray.
+            // Intercept the window close ("X") button so WeatherLight stays running in the tray,
+            // restoring live lighting if manual test mode was active and resetting the UI on hide.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
                 api.prevent_close();
+                let _ = window.hide();
+                let app = window.app_handle();
+                let state: State<'_, AppState> = app.state();
+                set_manual_mode_state(app, &state, false);
+                let _ = app.emit("settings-window-closed", ());
             }
         })
         .setup(|app| {
@@ -353,8 +382,22 @@ fn truncate_utf16_with_ellipsis(text: &str, max_units: usize) -> String {
     format!("{}...", trimmed)
 }
 
-/// Formats the stacked system tray hover tooltip (`"<City>\nCurrently <Temp>°<Unit>[\n<Precip>][\nNight mode]"`).
+/// Formats Line 2 of the tray tooltip so the displayed temperature accurately reflects `config.temp_horizon`.
+pub fn format_tooltip_temp_line(display_temp: f64, config: &AppConfig) -> String {
+    match config.temp_horizon.as_str() {
+        "short_high" => format!("High of {}°{} (next 6 hours)", display_temp, config.unit),
+        "today_high" => format!("High of {}°{} (rest of today)", display_temp, config.unit),
+        "day_high" => format!("High of {}°{} (next 24 hours)", display_temp, config.unit),
+        _ => format!("Currently {}°{}", display_temp, config.unit),
+    }
+}
+
+/// Formats the stacked system tray hover tooltip
+/// (`"<City>\n<Temp Line>[\n<Precip>][\nNight mode]"`).
 ///
+/// Line 2 reports `"Currently <Temp>°<Unit>"` for the `"current"` (Immediate) horizon, or
+/// `"High of <Temp>°<Unit> (next 6 hours | rest of today | next 24 hours)"` for future high
+/// temperature horizons.
 /// Uses `weather.precip_summary` whenever precipitation is active now or within the next 24 hours
 /// (e.g., `"Light rain until 5:00 PM"` or `"Light rain starting at 6:00 PM"`), independent of the LED
 /// pulse trigger horizon, falling back to `"Precip"` only when pulsing without a summary.
@@ -372,7 +415,7 @@ pub fn format_tray_tooltip(weather: &WeatherState, config: &AppConfig) -> String
         .trim();
 
     let loc_line = short_location.to_string();
-    let temp_line = format!("Currently {}°{}", display_temp, config.unit);
+    let temp_line = format_tooltip_temp_line(display_temp, config);
     let precip_line = if let Some(detail) = weather.precip_summary.as_deref() {
         Some(detail.to_string())
     } else if weather.has_precipitation {
@@ -647,5 +690,72 @@ mod tests {
         assert!(tip_over.encode_utf16().count() <= 127);
         assert!(tip_over.ends_with("\nNight mode"));
         assert!(tip_over.contains("...\nNight mode"));
+    }
+
+    #[test]
+    fn test_format_tray_tooltip_temperature_horizons() {
+        let mut cfg = AppConfig::default();
+        let ws = sample_weather(20.4, false, None, false);
+
+        cfg.temp_horizon = "current".to_string();
+        assert_eq!(
+            format_tray_tooltip(&ws, &cfg),
+            "Havelock North\nCurrently 20°C"
+        );
+
+        cfg.temp_horizon = "short_high".to_string();
+        assert_eq!(
+            format_tray_tooltip(&ws, &cfg),
+            "Havelock North\nHigh of 20°C (next 6 hours)"
+        );
+
+        cfg.temp_horizon = "today_high".to_string();
+        assert_eq!(
+            format_tray_tooltip(&ws, &cfg),
+            "Havelock North\nHigh of 20°C (rest of today)"
+        );
+
+        // Verify Fahrenheit conversion and -0.0 normalization with a non-immediate horizon.
+        cfg.unit = "F".to_string();
+        let ws_f = sample_weather(20.0, false, None, false);
+        assert_eq!(
+            format_tray_tooltip(&ws_f, &cfg),
+            "Havelock North\nHigh of 68°F (rest of today)"
+        );
+
+        cfg.unit = "C".to_string();
+        let ws_zero = sample_weather(-0.2, false, None, false);
+        assert_eq!(
+            format_tray_tooltip(&ws_zero, &cfg),
+            "Havelock North\nHigh of 0°C (rest of today)"
+        );
+
+        cfg.temp_horizon = "day_high".to_string();
+        assert_eq!(
+            format_tray_tooltip(&ws, &cfg),
+            "Havelock North\nHigh of 20°C (next 24 hours)"
+        );
+
+        // Unknown temp_horizon strings fall back safely to "Currently ...".
+        cfg.temp_horizon = "unexpected_value".to_string();
+        assert_eq!(
+            format_tray_tooltip(&ws, &cfg),
+            "Havelock North\nCurrently 20°C"
+        );
+
+        // Long future-high tooltip with long precip summary and Night mode preserves Line 4 within 127 UTF-16 units.
+        cfg.temp_horizon = "today_high".to_string();
+        cfg.sunset_sunrise = true;
+        let ws_long = sample_weather(
+            20.0,
+            true,
+            Some("Light rain until 2:00 AM tomorrow, then moderate rain continuing well past breakfast tomorrow"),
+            true,
+        );
+        let tip_long = format_tray_tooltip(&ws_long, &cfg);
+        assert!(tip_long.encode_utf16().count() <= 127);
+        assert!(tip_long.starts_with("Havelock North\nHigh of 20°C (rest of today)\n"));
+        assert!(tip_long.ends_with("\nNight mode"));
+        assert!(tip_long.contains("...\nNight mode"));
     }
 }

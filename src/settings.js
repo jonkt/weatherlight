@@ -1,19 +1,19 @@
 /**
- * @fileoverview Controller logic for the WeatherLight Settings & Diagnostics window.
+ * @fileoverview Controller logic for the 4-tab WeatherLight Settings & Diagnostics window.
  *
- * Organized into five clean responsibilities:
- * 1. Initialization & DOM element registry
+ * Organized into five responsibilities:
+ * 1. Initialization, DOM element registry & tab navigation
  * 2. Window auto-sizing (`ResizeObserver`) & UI state synchronization
- * 3. Location auto-detection & manual validation
- * 4. Hardware status updates & external link handling
- * 5. Diagnostics Mode (feed inspection + live manual Busylight testing)
+ * 3. Location detection/validation & Settings form persistence
+ * 4. Hardware status updates & external attribution links
+ * 5. Feed inspection (Weather + Earthquake) & Diagnostics manual testing
  */
 
 /** Periodic UI refresh cadence (10 seconds) for sunrise/sunset & hardware status. */
 const STATUS_POLL_INTERVAL_MS = 10_000;
 
-/** Initial hardware polling retry window capped height ratio against screen height. */
-const MAX_WINDOW_HEIGHT_RATIO = 0.9;
+/** Cap window height cleanly below screen height so expanded feeds never clip off-screen. */
+const MAX_WINDOW_HEIGHT_MARGIN_PX = 90;
 
 /** Diagnostics manual test speed (quick 1.5s cycle so pulsing is immediately verifiable). */
 const MANUAL_TEST_PULSE_SPEED_MS = 1500;
@@ -30,11 +30,17 @@ let isDirty = false;
 /** Timer resetting temporary "Applied ✓" label back to "Apply". */
 let applyFeedbackTimeout = null;
 
-/** Latest `WeatherState` cached while Diagnostics Mode is open (backing feed tab switches). */
-let cachedDiagWeather = null;
+/** Latest cached `WeatherState` backing Weather Forecast Feed tabs and Diagnostics. */
+let cachedWeather = null;
 
-/** Currently selected Diagnostics feed tab id (`'blended' | 'open-meteo' | 'openweathermap'`). */
-let activeDiagFeedId = 'blended';
+/** Latest cached `EarthquakeState` backing Earthquake Report Feed and Diagnostics. */
+let cachedQuakeState = null;
+
+/** Currently selected Weather Forecast Feed tab id (`'blended' | 'open-meteo' | 'openweathermap'`). */
+let activeFeedId = 'blended';
+
+/** Currently selected top-level tab id. */
+let activeTabId = 'configuration';
 
 /** Monotonic token incremented on window reset so stale async lookups cannot overwrite reverted fields. */
 let formSessionGen = 0;
@@ -44,33 +50,41 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // =============================================================================
-// 1. Initialization & DOM Registry
+// 1. Initialization, DOM Registry & Tab Navigation
 // =============================================================================
 
-/**
- * Collects DOM references once, attaches event handlers, configures window auto-resize,
- * and hydrates initial configuration, weather metadata, and hardware connection state.
- */
 function initializeApp() {
     dom = {
         container: document.querySelector('.container'),
-        mainSettings: document.getElementById('mainSettings'),
-        diagnosticsView: document.getElementById('diagnosticsView'),
+        navTabs: Array.from(document.querySelectorAll('.nav-tab')),
+        tabPanels: {
+            configuration: document.getElementById('tab-configuration'),
+            weather: document.getElementById('tab-weather'),
+            earthquake: document.getElementById('tab-earthquake'),
+            diagnostics: document.getElementById('tab-diagnostics'),
+        },
 
-        // Weather provider & API key
+        // Configuration tab
+        autoLocation: document.getElementById('autoLocation'),
+        location: document.getElementById('location'),
+        locationStatus: document.getElementById('location-status'),
         provider: document.getElementById('provider'),
         providerBlendHint: document.getElementById('provider-blend-hint'),
         apiKeyContainer: document.getElementById('apiKeyContainer'),
         apiKeyHelpIcon: document.getElementById('apiKeyHelpIcon'),
         apiKeyHelp: document.getElementById('apiKeyHelp'),
         apiKey: document.getElementById('apiKey'),
+        quakeProvider: document.getElementById('quakeProvider'),
+        weatherFeedDetails: document.getElementById('weatherFeedDetails'),
+        quakeFeedDetails: document.getElementById('quakeFeedDetails'),
+        diagFeedTabs: document.getElementById('diag-feed-tabs'),
+        diagTableWrap: document.getElementById('diag-table-wrap'),
+        diagForecastTable: document.getElementById('diag-forecast-table'),
+        quakeFeedStatus: document.getElementById('quake-feed-status'),
+        quakeFeedRefresh: document.getElementById('quake-feed-refresh'),
+        quakeFeedTable: document.getElementById('quake-feed-table'),
 
-        // Location & units
-        autoLocation: document.getElementById('autoLocation'),
-        location: document.getElementById('location'),
-        locationStatus: document.getElementById('location-status'),
-
-        // Horizons, pulse & brightness
+        // Weather Preferences tab
         tempHorizon: document.getElementById('tempHorizon'),
         precipHorizon: document.getElementById('precipHorizon'),
         pulseSpeedContainer: document.getElementById('pulse-speed-container'),
@@ -86,7 +100,54 @@ function initializeApp() {
         nightEndTime: document.getElementById('nightEndTime'),
         sunTimes: document.getElementById('sunTimes'),
 
-        // Footer & actions
+        // Earthquake Preferences tab
+        quakeEnabled: document.getElementById('quakeEnabled'),
+        quakeOptionsContainer: document.getElementById('quakeOptionsContainer'),
+        quakeFilterFelt: document.getElementById('quakeFilterFelt'),
+        quakeFilterCustom: document.getElementById('quakeFilterCustom'),
+        quakeFeltOptions: document.getElementById('quakeFeltOptions'),
+        quakeCustomOptions: document.getElementById('quakeCustomOptions'),
+        quakeMinMmi: document.getElementById('quakeMinMmi'),
+        quakeMinMag: document.getElementById('quakeMinMag'),
+        quakeMinMagValue: document.getElementById('quakeMinMagValue'),
+        quakeMaxRadius: document.getElementById('quakeMaxRadius'),
+        quakeMaxRadiusValue: document.getElementById('quakeMaxRadiusValue'),
+        quakeMaxDepth: document.getElementById('quakeMaxDepth'),
+        quakeMaxDepthValue: document.getElementById('quakeMaxDepthValue'),
+        quakeDuration: document.getElementById('quakeDuration'),
+        quakeDurationValue: document.getElementById('quakeDurationValue'),
+        quakeLightBox: document.getElementById('quakeLightBox'),
+        quakeLightPattern: document.getElementById('quakeLightPattern'),
+        quakeColor: document.getElementById('quakeColor'),
+        quakeSecondaryColorWrap: document.getElementById('quakeSecondaryColorWrap'),
+        quakeSecondaryColor: document.getElementById('quakeSecondaryColor'),
+        quakeSignalHint: document.getElementById('quakeSignalHint'),
+        quakeFullBrightness: document.getElementById('quakeFullBrightness'),
+        quakeBreakNightMode: document.getElementById('quakeBreakNightMode'),
+        quakeBreakNightHelpIcon: document.getElementById('quakeBreakNightHelpIcon'),
+        quakeBreakNightHelp: document.getElementById('quakeBreakNightHelp'),
+        quakeSoundSection: document.getElementById('quakeSoundSection'),
+        quakeSoundEnabled: document.getElementById('quakeSoundEnabled'),
+        quakeSoundOptions: document.getElementById('quakeSoundOptions'),
+        quakeSoundTone: document.getElementById('quakeSoundTone'),
+        quakeSoundDuration: document.getElementById('quakeSoundDuration'),
+        quakeSoundVolume: document.getElementById('quakeSoundVolume'),
+        quakeSoundVolumeValue: document.getElementById('quakeSoundVolumeValue'),
+        quakeNotifyWindows: document.getElementById('quakeNotifyWindows'),
+
+        // Diagnostics tab
+        diagDeviceInfo: document.getElementById('diag-device-info'),
+        diagWeatherInfo: document.getElementById('diag-weather-info'),
+        diagQuakeInfo: document.getElementById('diag-quake-info'),
+        diagQuakeDismiss: document.getElementById('diag-quake-dismiss'),
+        diagManualMode: document.getElementById('diag-manual-mode'),
+        diagControls: document.getElementById('diag-controls'),
+        diagTemp: document.getElementById('diag-temp'),
+        diagTempValue: document.getElementById('diag-temp-value'),
+        diagPulse: document.getElementById('diag-pulse'),
+        diagTestQuake: document.getElementById('diag-test-quake'),
+
+        // Footer & shared action buttons
         deviceWarning: document.getElementById('device-warning'),
         connectionStatus: document.getElementById('connection-status'),
         applyButton: document.getElementById('apply'),
@@ -100,39 +161,60 @@ function initializeApp() {
         footerOpenMeteoWrap: document.getElementById('footerOpenMeteoWrap'),
         footerBothSep: document.getElementById('footerBothSep'),
         footerOwmWrap: document.getElementById('footerOwmWrap'),
+        geonetLink: document.getElementById('geonetLink'),
+        emscLink: document.getElementById('emscLink'),
+        jmaLink: document.getElementById('jmaLink'),
+        usgsLink: document.getElementById('usgsLink'),
         busylightLink: document.getElementById('busylightLink'),
-        openDiagnostics: document.getElementById('openDiagnostics'),
-
-        // Diagnostics controls
-        diagDeviceInfo: document.getElementById('diag-device-info'),
-        diagWeatherInfo: document.getElementById('diag-weather-info'),
-        diagFeedTabs: document.getElementById('diag-feed-tabs'),
-        diagTableWrap: document.getElementById('diag-table-wrap'),
-        diagForecastTable: document.getElementById('diag-forecast-table'),
-        diagManualMode: document.getElementById('diag-manual-mode'),
-        diagControls: document.getElementById('diag-controls'),
-        diagTemp: document.getElementById('diag-temp'),
-        diagTempValue: document.getElementById('diag-temp-value'),
-        diagPulse: document.getElementById('diag-pulse'),
-        diagClose: document.getElementById('diag-close'),
     };
 
     setupWindowAutoResize();
+    attachTabListeners();
     attachSettingsListeners();
     attachExternalLinkListeners();
-    attachDiagnosticsListeners();
+    attachFeedAndDiagnosticsListeners();
     hydrateInitialState();
+}
+
+/**
+ * Switches the active top-level tab, cleaning up Diagnostics manual mode when leaving it
+ * and refreshing live summaries when opening Diagnostics.
+ * @param {string} tabId
+ */
+function switchTab(tabId) {
+    if (!dom.tabPanels[tabId]) return;
+    if (activeTabId === 'diagnostics' && tabId !== 'diagnostics') {
+        exitManualModeIfActive(true);
+    }
+    activeTabId = tabId;
+
+    dom.navTabs.forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.tab === tabId);
+    });
+    Object.entries(dom.tabPanels).forEach(([id, panel]) => {
+        if (panel) panel.classList.toggle('active', id === tabId);
+    });
+
+    if (tabId === 'diagnostics') {
+        loadDiagnostics();
+        if (dom.diagTemp) dom.diagTemp.dispatchEvent(new Event('input'));
+    }
+
+    syncWindowSize();
+}
+
+function attachTabListeners() {
+    dom.navTabs.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            switchTab(btn.dataset.tab);
+        });
+    });
 }
 
 // =============================================================================
 // 2. Window Auto-Sizing & UI State Synchronization
 // =============================================================================
 
-/**
- * Measures intrinsic content height (card container + body vertical padding) and asks Tauri
- * to resize the Settings window cleanly. Avoids `document.documentElement.scrollHeight`,
- * which is clamped to `>= window.innerHeight` and prevents shrinking after Diagnostics closes.
- */
 function syncWindowSize() {
     if (resizeTimeout) clearTimeout(resizeTimeout);
     resizeTimeout = setTimeout(() => {
@@ -144,9 +226,10 @@ function syncWindowSize() {
             (parseFloat(bodyStyle.paddingTop) || 20) +
             (parseFloat(bodyStyle.paddingBottom) || 20);
         const contentHeight = Math.ceil(
-            container.getBoundingClientRect().height + verticalPadding
+            container.getBoundingClientRect().height + verticalPadding,
         );
-        const maxHeight = Math.floor(window.screen.availHeight * MAX_WINDOW_HEIGHT_RATIO);
+        const availHeight = (window.screen && window.screen.availHeight) || 900;
+        const maxHeight = Math.max(520, availHeight - MAX_WINDOW_HEIGHT_MARGIN_PX);
         const optimalHeight = Math.min(contentHeight, maxHeight);
 
         if (window.api && window.api.resizeSettings) {
@@ -155,24 +238,49 @@ function syncWindowSize() {
     }, 10);
 }
 
-/**
- * Attaches a single `ResizeObserver` to `.container` (with `document.body` fallback) so Tauri
- * dynamically shrinks or grows the Settings window whenever sections or views change height.
- */
 function setupWindowAutoResize() {
     const targetNode = dom.container || document.body;
     if (!targetNode) return;
-
     const resizeObserver = new ResizeObserver(() => {
         syncWindowSize();
     });
-
     resizeObserver.observe(targetNode);
 }
 
-/**
- * Synchronizes conditional form visibility and disabled states with current control values.
- */
+function getSelectedUnit() {
+    return document.querySelector('input[name="unit"]:checked')?.value || 'C';
+}
+
+function getSelectedQuakeDistanceUnit() {
+    return document.querySelector('input[name="quakeDistanceUnit"]:checked')?.value || 'km';
+}
+
+function updateQuakeSliderLabels() {
+    const distanceUnit = getSelectedQuakeDistanceUnit();
+    if (dom.quakeMinMag && dom.quakeMinMagValue) {
+        dom.quakeMinMagValue.textContent = `M${parseFloat(dom.quakeMinMag.value).toFixed(1)}`;
+    }
+    if (dom.quakeMaxRadius && dom.quakeMaxRadiusValue) {
+        dom.quakeMaxRadiusValue.textContent = window.earthquakeUI.formatQuakeRadiusLabel(
+            dom.quakeMaxRadius.value,
+            distanceUnit,
+        );
+    }
+    if (dom.quakeMaxDepth && dom.quakeMaxDepthValue) {
+        dom.quakeMaxDepthValue.textContent = window.earthquakeUI.formatQuakeDepthLabel(
+            dom.quakeMaxDepth.value,
+            distanceUnit,
+        );
+    }
+    if (dom.quakeDuration && dom.quakeDurationValue) {
+        const mins = parseInt(dom.quakeDuration.value, 10);
+        dom.quakeDurationValue.textContent = `${mins} min`;
+    }
+    if (dom.quakeSoundVolume && dom.quakeSoundVolumeValue) {
+        dom.quakeSoundVolumeValue.textContent = `${dom.quakeSoundVolume.value} / 7`;
+    }
+}
+
 function updateUIState() {
     const provider = dom.provider.value;
     const isOWM = provider === 'openweathermap' || provider === 'both';
@@ -192,6 +300,7 @@ function updateUIState() {
     const precipHorizonVal = dom.precipHorizon.value || 'none';
     dom.pulseSpeedContainer.style.display = precipHorizonVal !== 'none' ? 'block' : 'none';
 
+    // Off-hours schedule
     const scheduleEnabled = dom.sunsetSunrise.checked;
     const nightModeType =
         document.querySelector('input[name="nightModeType"]:checked')?.value || 'sunset';
@@ -213,9 +322,9 @@ function updateUIState() {
         dom.nightEndTime.disabled = disableTimes;
     }
 
+    // Location input
     const isAuto = dom.autoLocation.checked;
     dom.location.disabled = isAuto;
-
     if (isAuto) {
         dom.location.placeholder = 'Auto-detecting...';
     } else {
@@ -225,15 +334,39 @@ function updateUIState() {
         }
     }
 
+    // Earthquake Preferences conditional visibility
+    const quakeEnabled = Boolean(dom.quakeEnabled && dom.quakeEnabled.checked);
+    if (dom.quakeOptionsContainer) {
+        dom.quakeOptionsContainer.style.opacity = quakeEnabled ? '1' : '0.5';
+        dom.quakeOptionsContainer.style.pointerEvents = quakeEnabled ? 'auto' : 'none';
+    }
+
+    const filterMode =
+        document.querySelector('input[name="quakeFilterMode"]:checked')?.value || 'felt';
+    if (dom.quakeFeltOptions) {
+        dom.quakeFeltOptions.style.display = filterMode === 'felt' ? 'block' : 'none';
+    }
+    if (dom.quakeCustomOptions) {
+        dom.quakeCustomOptions.style.display = filterMode === 'custom' ? 'block' : 'none';
+    }
+
+    const pattern = dom.quakeLightPattern ? dom.quakeLightPattern.value : 'alternating';
+    if (dom.quakeSecondaryColorWrap) {
+        dom.quakeSecondaryColorWrap.style.display = pattern === 'alternating' ? 'flex' : 'none';
+    }
+    if (dom.quakeSignalHint) {
+        dom.quakeSignalHint.style.display = pattern === 'signal' ? 'block' : 'none';
+    }
+
+    const soundEnabled = Boolean(dom.quakeSoundEnabled && dom.quakeSoundEnabled.checked);
+    if (dom.quakeSoundOptions) {
+        dom.quakeSoundOptions.style.display = soundEnabled ? 'block' : 'none';
+    }
+
+    updateQuakeSliderLabels();
     syncWindowSize();
 }
 
-/**
- * Updates the form's dirty state, synchronizing the Apply button's availability and toggling
- * the dismiss button between "Close" (no pending changes) and "Cancel" (discard edits).
- * @param {boolean} dirty Whether the form has unsaved edits.
- * @param {boolean} [showAppliedFeedback=false] Temporarily shows "Applied ✓" after saving in place.
- */
 function setDirtyState(dirty, showAppliedFeedback = false) {
     isDirty = dirty;
 
@@ -262,14 +395,9 @@ function setDirtyState(dirty, showAppliedFeedback = false) {
     }
 }
 
-/**
- * Populates all form controls from persisted backend configuration and weather state.
- * Used on initial load and when reverting unapplied changes on Cancel.
- * @param {Object} settings CamelCase `AppConfig` object from backend.
- * @param {Object | null} weather Cached `WeatherState` snapshot from backend.
- */
 function populateFormFromSettings(settings, weather) {
     dom.provider.value = settings.provider || 'open-meteo';
+    dom.quakeProvider.value = settings.quakeProvider || 'auto';
 
     const unitVal = settings.unit || 'C';
     const unitRadio = document.querySelector(`input[name="unit"][value="${unitVal}"]`);
@@ -302,20 +430,38 @@ function populateFormFromSettings(settings, weather) {
     dom.tempHorizon.value = settings.tempHorizon || 'current';
     dom.precipHorizon.value = settings.precipHorizon || 'immediate';
 
+    // Earthquake preferences
+    dom.quakeEnabled.checked = Boolean(settings.quakeEnabled);
+    const filterMode = settings.quakeFilterMode === 'custom' ? 'custom' : 'felt';
+    const filterRadio = document.querySelector(`input[name="quakeFilterMode"][value="${filterMode}"]`);
+    if (filterRadio) filterRadio.checked = true;
+    const distUnit = settings.quakeDistanceUnit === 'mi' ? 'mi' : 'km';
+    const distRadio = document.querySelector(`input[name="quakeDistanceUnit"][value="${distUnit}"]`);
+    if (distRadio) distRadio.checked = true;
+    dom.quakeMinMmi.value = Number(settings.quakeMinMmi ?? 3.0).toFixed(1);
+    dom.quakeMinMag.value = settings.quakeMinMagnitude ?? 4.0;
+    dom.quakeMaxRadius.value = settings.quakeMaxRadiusKm ?? 150;
+    dom.quakeMaxDepth.value = settings.quakeMaxDepthKm ?? 700;
+    dom.quakeDuration.value = settings.quakeAlertDurationMin ?? 15;
+    dom.quakeLightPattern.value = settings.quakeLightPattern || 'alternating';
+    dom.quakeColor.value = settings.quakeColor || '#ff0000';
+    dom.quakeSecondaryColor.value = settings.quakeSecondaryColor || '#ffffff';
+    dom.quakeFullBrightness.checked = settings.quakeFullBrightness !== false;
+    dom.quakeBreakNightMode.checked = Boolean(settings.quakeBreakNightMode);
+    dom.quakeSoundEnabled.checked = Boolean(settings.quakeSoundEnabled);
+    dom.quakeSoundDuration.value = String(settings.quakeSoundDurationSec ?? 0);
+    dom.quakeSoundTone.value = settings.quakeSoundTone || 'kuando_train';
+    dom.quakeSoundVolume.value = settings.quakeSoundVolume ?? 3;
+    dom.quakeNotifyWindows.checked = settings.quakeNotifyWindows !== false;
+
     updateUIState();
 }
 
-/**
- * Reads current form values, merges onto the latest backend config (preserving tray-controlled
- * flags like `autoStart`), and persists them via Tauri IPC.
- * @returns {Promise<void>}
- */
-async function saveCurrentSettings() {
-    const latestSettings = await window.api.getSettings();
-    const settings = {
+function collectCurrentSettingsObject(latestSettings) {
+    return {
         ...latestSettings,
         provider: dom.provider.value,
-        unit: document.querySelector('input[name="unit"]:checked').value,
+        unit: getSelectedUnit(),
         autoLocation: dom.autoLocation.checked,
         location: dom.location.value.trim(),
         apiKey: dom.apiKey.value.trim(),
@@ -329,14 +475,37 @@ async function saveCurrentSettings() {
         nightEndTime: dom.nightEndTime.value || '07:00',
         tempHorizon: dom.tempHorizon.value,
         precipHorizon: dom.precipHorizon.value,
-    };
 
-    await window.api.saveSettings(settings);
+        quakeEnabled: dom.quakeEnabled.checked,
+        quakeProvider: dom.quakeProvider.value,
+        quakeFilterMode:
+            document.querySelector('input[name="quakeFilterMode"]:checked')?.value || 'felt',
+        quakeDistanceUnit: getSelectedQuakeDistanceUnit(),
+        quakeMinMmi: parseFloat(dom.quakeMinMmi.value),
+        quakeMinMagnitude: parseFloat(dom.quakeMinMag.value),
+        quakeMaxRadiusKm: parseFloat(dom.quakeMaxRadius.value),
+        quakeMaxDepthKm: parseFloat(dom.quakeMaxDepth.value),
+        quakeAlertDurationMin: parseInt(dom.quakeDuration.value, 10),
+        quakeLightPattern: dom.quakeLightPattern.value,
+        quakeColor: dom.quakeColor.value,
+        quakeSecondaryColor: dom.quakeSecondaryColor.value,
+        quakeFullBrightness: dom.quakeFullBrightness.checked,
+        quakeBreakNightMode: dom.quakeBreakNightMode.checked,
+        quakeSoundEnabled: dom.quakeSoundEnabled.checked,
+        quakeSoundDurationSec: parseInt(dom.quakeSoundDuration.value, 10) || 0,
+        quakeSoundTone: dom.quakeSoundTone.value,
+        quakeSoundVolume: parseInt(dom.quakeSoundVolume.value, 10),
+        quakeNotifyWindows: dom.quakeNotifyWindows.checked,
+    };
 }
 
-/**
- * Hydrates form values from persisted backend configuration and initializes background pollers.
- */
+async function saveCurrentSettings() {
+    const latestSettings = await window.api.getSettings();
+    const settings = collectCurrentSettingsObject(latestSettings);
+    await window.api.saveSettings(settings);
+    return settings;
+}
+
 async function hydrateInitialState() {
     const gen = formSessionGen;
 
@@ -350,23 +519,49 @@ async function hydrateInitialState() {
         resetSettingsWindow();
     });
 
-    const [settings, weather, isConnected] = await Promise.all([
+    const [settings, weather, eqState, isConnected] = await Promise.all([
         window.api.getSettings(),
         window.api.getWeatherState(),
+        window.api.getEarthquakeState(),
         window.api.getBusylightStatus(),
     ]);
 
     if (gen === formSessionGen) {
+        cachedWeather = weather;
+        cachedQuakeState = eqState;
         populateFormFromSettings(settings, weather);
         renderSunTimes(weather);
+        renderWeatherFeed(cachedWeather, activeFeedId);
+        renderQuakeFeed();
         setDirtyState(false);
     }
     updateHardwareStatus(isConnected);
 
-    // Keep live sunset/sunrise display and hardware status updated while window stays open.
     setInterval(async () => {
-        await updateSunTimes();
-        const connected = await window.api.getBusylightStatus();
+        const [latestWeather, latestQuake, connected] = await Promise.all([
+            window.api.getWeatherState(),
+            window.api.getEarthquakeState(),
+            window.api.getBusylightStatus(),
+        ]);
+        cachedWeather = latestWeather;
+        cachedQuakeState = latestQuake;
+        renderSunTimes(latestWeather);
+        if (dom.weatherFeedDetails && dom.weatherFeedDetails.open) {
+            renderWeatherFeed(cachedWeather, activeFeedId);
+        }
+        if (dom.quakeFeedDetails && dom.quakeFeedDetails.open) {
+            renderQuakeFeed();
+        }
+        if (activeTabId === 'diagnostics') {
+            renderDiagnosticsWeatherSummary(cachedWeather, activeFeedId);
+            window.earthquakeUI.renderDiagnosticsQuakeStatus(
+                cachedQuakeState,
+                collectCurrentSettingsObject({}),
+                cachedWeather,
+                Boolean(cachedWeather && cachedWeather.isNight && dom.sunsetSunrise.checked),
+                { infoEl: dom.diagQuakeInfo, dismissBtn: dom.diagQuakeDismiss },
+            );
+        }
         updateHardwareStatus(connected);
     }, STATUS_POLL_INTERVAL_MS);
 }
@@ -375,19 +570,11 @@ async function hydrateInitialState() {
 // 3. Location Detection & Validation + Settings Form Handlers
 // =============================================================================
 
-/**
- * Updates the inline validation hint beneath the location field.
- * @param {string} text Status message.
- * @param {string} color CSS color value.
- */
 function setLocationStatus(text, color) {
     dom.locationStatus.textContent = text;
     dom.locationStatus.style.color = color;
 }
 
-/**
- * Queries the backend IP geolocation service and populates the disabled location preview.
- */
 async function detectAndPopulateLocation() {
     const gen = formSessionGen;
     dom.location.placeholder = 'Detecting location...';
@@ -413,9 +600,6 @@ async function detectAndPopulateLocation() {
     }
 }
 
-/**
- * Validates the user-typed location string against Open-Meteo geocoding.
- */
 async function validateLocationInput() {
     const loc = dom.location.value.trim();
     if (dom.autoLocation.checked || !loc || loc === 'Detecting location...') return;
@@ -434,24 +618,30 @@ async function validateLocationInput() {
     }
 }
 
-/**
- * Registers event listeners for configuration form inputs, Apply, Save & Close, and Close/Cancel.
- */
 function attachSettingsListeners() {
     const markDirty = () => setDirtyState(true);
-
-    dom.provider.addEventListener('change', () => {
+    const markDirtyAndSync = () => {
         updateUIState();
         markDirty();
-    });
+    };
+
+    dom.provider.addEventListener('change', markDirtyAndSync);
+    dom.quakeProvider.addEventListener('change', markDirty);
 
     document.querySelectorAll('input[name="unit"]').forEach((radio) => {
         radio.addEventListener('change', markDirty);
     });
 
+    document.querySelectorAll('input[name="quakeDistanceUnit"]').forEach((radio) => {
+        radio.addEventListener('change', () => {
+            updateQuakeSliderLabels();
+            renderQuakeFeed();
+            markDirty();
+        });
+    });
+
     dom.autoLocation.addEventListener('change', () => {
-        updateUIState();
-        markDirty();
+        markDirtyAndSync();
         if (dom.autoLocation.checked) {
             detectAndPopulateLocation();
         }
@@ -467,11 +657,7 @@ function attachSettingsListeners() {
 
     dom.apiKey.addEventListener('input', markDirty);
     dom.tempHorizon.addEventListener('change', markDirty);
-
-    dom.precipHorizon.addEventListener('change', () => {
-        updateUIState();
-        markDirty();
-    });
+    dom.precipHorizon.addEventListener('change', markDirtyAndSync);
 
     dom.pulseSpeed.addEventListener('input', () => {
         dom.pulseSpeedValue.textContent = `${parseFloat(dom.pulseSpeed.value).toFixed(1)}s`;
@@ -483,23 +669,55 @@ function attachSettingsListeners() {
         markDirty();
     });
 
-    dom.sunsetSunrise.addEventListener('change', () => {
-        updateUIState();
-        markDirty();
-    });
-
+    dom.sunsetSunrise.addEventListener('change', markDirtyAndSync);
     document.querySelectorAll('input[name="nightModeType"]').forEach((radio) => {
-        radio.addEventListener('change', () => {
-            updateUIState();
-            markDirty();
-        });
+        radio.addEventListener('change', markDirtyAndSync);
     });
-
     [dom.nightStartTime, dom.nightEndTime].forEach((input) => {
         if (!input) return;
         input.addEventListener('input', markDirty);
         input.addEventListener('change', markDirty);
     });
+
+    // Earthquake Preferences listeners
+    dom.quakeEnabled.addEventListener('change', markDirtyAndSync);
+    document.querySelectorAll('input[name="quakeFilterMode"]').forEach((radio) => {
+        radio.addEventListener('change', markDirtyAndSync);
+    });
+    dom.quakeMinMmi.addEventListener('change', markDirty);
+    [dom.quakeMinMag, dom.quakeMaxRadius, dom.quakeMaxDepth, dom.quakeDuration, dom.quakeSoundVolume]
+        .forEach((slider) => {
+            if (!slider) return;
+            slider.addEventListener('input', () => {
+                updateQuakeSliderLabels();
+                markDirty();
+            });
+        });
+    dom.quakeLightPattern.addEventListener('change', markDirtyAndSync);
+    dom.quakeColor.addEventListener('input', markDirty);
+    dom.quakeSecondaryColor.addEventListener('input', markDirty);
+    dom.quakeFullBrightness.addEventListener('change', markDirty);
+    dom.quakeBreakNightMode.addEventListener('change', markDirty);
+    dom.quakeSoundEnabled.addEventListener('change', markDirtyAndSync);
+    dom.quakeSoundDuration.addEventListener('change', markDirty);
+    dom.quakeSoundTone.addEventListener('change', markDirty);
+    dom.quakeNotifyWindows.addEventListener('change', markDirty);
+
+    if (dom.quakeBreakNightHelpIcon && dom.quakeBreakNightHelp) {
+        const toggleBreakNightHelp = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const isShown = dom.quakeBreakNightHelp.style.display === 'block';
+            dom.quakeBreakNightHelp.style.display = isShown ? 'none' : 'block';
+            syncWindowSize();
+        };
+        dom.quakeBreakNightHelpIcon.addEventListener('click', toggleBreakNightHelp);
+        dom.quakeBreakNightHelpIcon.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                toggleBreakNightHelp(e);
+            }
+        });
+    }
 
     dom.apiKeyHelpIcon.addEventListener('click', (e) => {
         e.preventDefault();
@@ -511,14 +729,20 @@ function attachSettingsListeners() {
     dom.applyButton.addEventListener('click', async () => {
         await saveCurrentSettings();
         setDirtyState(false, true);
-        // Refresh displayed sunset/sunrise times once the background weather pipeline completes.
-        setTimeout(updateSunTimes, 1500);
+        setTimeout(async () => {
+            cachedWeather = await window.api.getWeatherState();
+            cachedQuakeState = await window.api.getEarthquakeState();
+            renderSunTimes(cachedWeather);
+            renderWeatherFeed(cachedWeather, activeFeedId);
+            renderQuakeFeed();
+        }, 1500);
     });
 
     dom.saveButton.addEventListener('click', async () => {
         await saveCurrentSettings();
         setDirtyState(false);
         if (dom.apiKeyHelp) dom.apiKeyHelp.style.display = 'none';
+        if (dom.quakeBreakNightHelp) dom.quakeBreakNightHelp.style.display = 'none';
         await window.api.closeSettings();
     });
 
@@ -528,32 +752,33 @@ function attachSettingsListeners() {
     });
 }
 
-/**
- * Resets the Settings window back to the main Configuration view and discards any unapplied
- * edits, exiting Diagnostics Mode and cancelling stale in-flight location lookups.
- * @returns {Promise<void>}
- */
 async function resetSettingsWindow() {
     const gen = ++formSessionGen;
 
     setDirtyState(false);
-    exitDiagnosticsUI(true);
+    exitManualModeIfActive(true);
+    switchTab('configuration');
     if (dom.apiKeyHelp) dom.apiKeyHelp.style.display = 'none';
+    if (dom.quakeBreakNightHelp) dom.quakeBreakNightHelp.style.display = 'none';
     setLocationStatus('', '#666');
 
-    // Clear active focus after `isDirty` is false so blurring location won't trigger validation.
     if (document.activeElement && typeof document.activeElement.blur === 'function') {
         document.activeElement.blur();
     }
 
-    const [persistedSettings, weather] = await Promise.all([
+    const [persistedSettings, weather, eqState] = await Promise.all([
         window.api.getSettings(),
         window.api.getWeatherState(),
+        window.api.getEarthquakeState(),
     ]);
     if (gen !== formSessionGen) return;
 
+    cachedWeather = weather;
+    cachedQuakeState = eqState;
     populateFormFromSettings(persistedSettings, weather);
     renderSunTimes(weather);
+    renderWeatherFeed(cachedWeather, activeFeedId);
+    renderQuakeFeed();
     setLocationStatus('', '#666');
     setDirtyState(false);
 }
@@ -562,11 +787,6 @@ async function resetSettingsWindow() {
 // 4. Hardware Status & External Links
 // =============================================================================
 
-/**
- * Updates footer status indicator, missing-hardware warning banner, and hardware-dependent inputs.
- * Note: `tempHorizon` stays enabled even when unplugged because it still drives the tray icon.
- * @param {boolean} connected Whether a Kuando Busylight HID device is attached.
- */
 function updateHardwareStatus(connected) {
     if (connected) {
         dom.connectionStatus.innerHTML =
@@ -596,13 +816,25 @@ function updateHardwareStatus(connected) {
         if (wrapper) wrapper.style.opacity = connected ? '1' : '0.5';
     });
 
-    // `precipHorizon` lives inside a nested flex column whose outer wrapper owns its label.
     if (dom.precipHorizon) {
-        const columnWrapper = dom.precipHorizon.closest('.select-wrapper')?.parentElement;
+        const columnWrapper = dom.precipHorizon.closest('.setting-col');
         if (columnWrapper) columnWrapper.style.opacity = connected ? '1' : '0.5';
     }
 
-    // Keep Diagnostics manual test toggle aligned with physical device availability.
+    // Dim Busylight-only earthquake controls when unplugged while keeping filters & toast editable.
+    if (dom.quakeLightBox) {
+        dom.quakeLightBox.style.opacity = connected ? '1' : '0.5';
+        dom.quakeLightBox.querySelectorAll('input, select').forEach((el) => {
+            el.disabled = !connected;
+        });
+    }
+    if (dom.quakeSoundSection) {
+        dom.quakeSoundSection.style.opacity = connected ? '1' : '0.5';
+        dom.quakeSoundSection.querySelectorAll('input, select').forEach((el) => {
+            el.disabled = !connected;
+        });
+    }
+
     if (dom.diagManualMode) {
         dom.diagManualMode.disabled = !connected;
         if (dom.diagManualMode.parentElement) {
@@ -623,10 +855,6 @@ function updateHardwareStatus(connected) {
     updateUIState();
 }
 
-/**
- * Renders cached sunrise/sunset UTC timestamps in the user's local timezone and updates layout.
- * @param {Object | null} weather Cached `WeatherState` snapshot from backend.
- */
 function renderSunTimes(weather) {
     if (!dom.sunTimes) return;
     if (weather && weather.sunTimes && weather.sunTimes.sunrise) {
@@ -645,17 +873,6 @@ function renderSunTimes(weather) {
     updateUIState();
 }
 
-/**
- * Fetches cached sunrise/sunset UTC timestamps and renders them in the user's local timezone.
- */
-async function updateSunTimes() {
-    const weather = await window.api.getWeatherState();
-    renderSunTimes(weather);
-}
-
-/**
- * Attaches external browser click handlers for attribution and help links.
- */
 function attachExternalLinkListeners() {
     const bindExternal = (el, url) => {
         if (!el) return;
@@ -668,18 +885,17 @@ function attachExternalLinkListeners() {
     bindExternal(dom.owmLink, 'https://openweathermap.org');
     bindExternal(dom.owmFooterLink, 'https://openweathermap.org');
     bindExternal(dom.openMeteoLink, 'https://open-meteo.com/');
+    bindExternal(dom.geonetLink, 'https://www.geonet.org.nz/');
+    bindExternal(dom.emscLink, 'https://www.emsc-csem.org/');
+    bindExternal(dom.jmaLink, 'https://www.jma.go.jp/bosai/quake/#lang=en');
+    bindExternal(dom.usgsLink, 'https://earthquake.usgs.gov/');
     bindExternal(dom.busylightLink, 'https://busylight.com/');
 }
 
 // =============================================================================
-// 5. Diagnostics Mode (Inspection + Manual Hardware Override)
+// 5. Feed Inspection (Configuration Tab) & Diagnostics Mode
 // =============================================================================
 
-/**
- * Escapes HTML special characters when rendering dynamic API or USB device strings.
- * @param {unknown} value
- * @returns {string}
- */
 function escapeHtml(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -688,47 +904,103 @@ function escapeHtml(value) {
         .replace(/"/g, '&quot;');
 }
 
-/**
- * Renders the Diagnostics Weather Feed Status card and forecast table for the chosen feed tab.
- * When Smart Blend (`weather.providerFeeds`) is active, allows switching between the blended
- * stream and each underlying upstream provider without mutating cached weather state.
- * @param {Object | null} weather Latest `WeatherState` snapshot from backend.
- * @param {string} [feedId='blended'] Active feed tab id (`'blended' | 'open-meteo' | 'openweathermap'`).
- */
-function renderDiagnosticsWeather(weather, feedId = 'blended') {
-    if (!dom.diagWeatherInfo) return;
+function getActiveWeatherFeed(weather, feedId) {
+    if (!weather) return { feeds: [], hasTabs: false, activeFeed: null };
+    const feeds = Array.isArray(weather.providerFeeds) ? weather.providerFeeds : [];
+    const hasTabs = feeds.length > 1;
+    const activeFeed = hasTabs ? (feeds.find((f) => f.id === feedId) || feeds[0]) : null;
+    if (activeFeed) activeFeedId = activeFeed.id;
+    return { feeds, hasTabs, activeFeed };
+}
 
+function renderWeatherFeed(weather, feedId = 'blended') {
+    if (!dom.diagForecastTable) return;
     if (!weather) {
         if (dom.diagFeedTabs) dom.diagFeedTabs.style.display = 'none';
         if (dom.diagTableWrap) dom.diagTableWrap.style.borderTopLeftRadius = '4px';
-        dom.diagWeatherInfo.textContent = 'No weather data available yet.';
-        if (dom.diagForecastTable) dom.diagForecastTable.innerHTML = '';
+        dom.diagForecastTable.innerHTML = '';
         return;
     }
 
-    const feeds = Array.isArray(weather.providerFeeds) ? weather.providerFeeds : [];
-    const hasTabs = feeds.length > 1;
-    let activeFeed = null;
-
+    const { hasTabs, activeFeed } = getActiveWeatherFeed(weather, feedId);
     if (dom.diagFeedTabs) {
         dom.diagFeedTabs.style.display = hasTabs ? 'flex' : 'none';
+        if (hasTabs && activeFeed) {
+            dom.diagFeedTabs.querySelectorAll('.feed-tab').forEach((btn) => {
+                btn.classList.toggle('active', btn.dataset.feedId === activeFeed.id);
+            });
+        }
     }
     if (dom.diagTableWrap) {
         dom.diagTableWrap.style.borderTopLeftRadius = hasTabs ? '0' : '4px';
         dom.diagTableWrap.scrollTop = 0;
     }
 
-    if (hasTabs) {
-        activeFeed = feeds.find((f) => f.id === feedId) || feeds[0];
-        activeDiagFeedId = activeFeed.id;
+    const rows = activeFeed ? activeFeed.forecast : (weather.debugForecast || []);
+    dom.diagForecastTable.innerHTML = rows
+        .map((item) => {
+            const dt = new Date(item.time);
+            const timeLabel = `${dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+            const typeLabel = item.precipType || 'None';
+            const isNone = typeLabel === 'None';
+            const isLowChance = typeLabel.startsWith('Low chance');
+            const rowBg = (!isNone && !isLowChance) ? 'background-color: #f2f8ff;' : '';
+            const typeStyle = isNone
+                ? 'color: #999;'
+                : isLowChance
+                    ? 'color: #888; font-style: italic;'
+                    : 'color: var(--primary); font-weight: 600;';
+            return `
+            <tr style="border-bottom: 1px solid #eee; ${rowBg}">
+                <td style="padding: 4px;">${timeLabel}</td>
+                <td style="padding: 4px;">${item.temp.toFixed(1)}°</td>
+                <td style="padding: 4px;">${Math.round(item.precipProb)}%</td>
+                <td style="padding: 4px; ${typeStyle}">${escapeHtml(typeLabel)}</td>
+            </tr>`;
+        })
+        .join('');
+}
 
-        if (dom.diagFeedTabs) {
-            dom.diagFeedTabs.querySelectorAll('.feed-tab').forEach((btn) => {
-                btn.classList.toggle('active', btn.dataset.feedId === activeFeed.id);
-            });
+function renderQuakeFeed() {
+    window.earthquakeUI.renderEarthquakeFeed(cachedQuakeState, getSelectedQuakeDistanceUnit(), {
+        statusEl: dom.quakeFeedStatus,
+        tableBody: dom.quakeFeedTable,
+    });
+}
+
+async function refreshQuakeFeedNow() {
+    if (dom.quakeFeedStatus) {
+        dom.quakeFeedStatus.textContent = 'Refreshing earthquake feed...';
+    }
+    try {
+        cachedQuakeState = await window.api.refreshEarthquakeState();
+        renderQuakeFeed();
+        if (activeTabId === 'diagnostics') {
+            window.earthquakeUI.renderDiagnosticsQuakeStatus(
+                cachedQuakeState,
+                collectCurrentSettingsObject({}),
+                cachedWeather,
+                Boolean(cachedWeather && cachedWeather.isNight && dom.sunsetSunrise.checked),
+                { infoEl: dom.diagQuakeInfo, dismissBtn: dom.diagQuakeDismiss },
+            );
+        }
+    } catch (e) {
+        console.error(e);
+        if (dom.quakeFeedStatus) {
+            dom.quakeFeedStatus.textContent = 'Failed to fetch earthquake feed.';
         }
     }
+    syncWindowSize();
+}
 
+function renderDiagnosticsWeatherSummary(weather, feedId = 'blended') {
+    if (!dom.diagWeatherInfo) return;
+    if (!weather) {
+        dom.diagWeatherInfo.textContent = 'No weather data available yet.';
+        return;
+    }
+
+    const { feeds, hasTabs, activeFeed } = getActiveWeatherFeed(weather, feedId);
     const updated = weather.lastUpdated
         ? new Date(weather.lastUpdated).toLocaleString()
         : 'Unknown';
@@ -737,18 +1009,13 @@ function renderDiagnosticsWeather(weather, feedId = 'blended') {
     const displayTemp = activeFeed ? activeFeed.temperature : weather.temperature;
     const hasPrecip = activeFeed ? activeFeed.hasPrecipitation : weather.hasPrecipitation;
     const precipSummary = activeFeed ? activeFeed.precipSummary : weather.precipSummary;
-    const rows = activeFeed ? activeFeed.forecast : (weather.debugForecast || []);
     const providerLabel = activeFeed && activeFeed.id !== 'blended'
         ? `${activeFeed.name} (Raw Feed)`
         : (weather.provider || 'Unknown');
 
     const precip = hasPrecip
-        ? precipSummary
-            ? `Yes (${escapeHtml(precipSummary)})`
-            : 'Yes'
-        : precipSummary
-            ? `No (${escapeHtml(precipSummary)})`
-            : 'No';
+        ? (precipSummary ? `Yes (${escapeHtml(precipSummary)})` : 'Yes')
+        : (precipSummary ? `No (${escapeHtml(precipSummary)})` : 'No');
 
     let feedCompareHtml = '';
     if (hasTabs && activeFeed && activeFeed.id === 'blended') {
@@ -767,44 +1034,17 @@ function renderDiagnosticsWeather(weather, feedId = 'blended') {
         <strong>Night Mode:</strong> ${night}<br>
         <strong>Last Updated:</strong> ${escapeHtml(updated)}
     `;
-
-    if (dom.diagForecastTable) {
-        dom.diagForecastTable.innerHTML = rows
-            .map((item) => {
-                const dt = new Date(item.time);
-                const timeLabel = `${dt.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })}, ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-                const typeLabel = item.precipType || 'None';
-                const isNone = typeLabel === 'None';
-                const isLowChance = typeLabel.startsWith('Low chance');
-                const rowBg = (!isNone && !isLowChance) ? 'background-color: #f2f8ff;' : '';
-                const typeStyle = isNone
-                    ? 'color: #999;'
-                    : isLowChance
-                        ? 'color: #888; font-style: italic;'
-                        : 'color: var(--primary); font-weight: 600;';
-                return `
-                <tr style="border-bottom: 1px solid #eee; ${rowBg}">
-                    <td style="padding: 4px;">${timeLabel}</td>
-                    <td style="padding: 4px;">${item.temp.toFixed(1)}°</td>
-                    <td style="padding: 4px;">${Math.round(item.precipProb)}%</td>
-                    <td style="padding: 4px; ${typeStyle}">${escapeHtml(typeLabel)}</td>
-                </tr>
-            `;
-            })
-            .join('');
-    }
 }
 
-/**
- * Loads connected USB HID metadata and current cached weather/forecast data into Diagnostics.
- */
 async function loadDiagnostics() {
     const gen = formSessionGen;
     dom.diagDeviceInfo.textContent = 'Loading...';
     try {
-        const [info, isConnected] = await Promise.all([
+        const [info, isConnected, weather, eqState] = await Promise.all([
             window.api.getDeviceInfo(),
             window.api.getBusylightStatus(),
+            window.api.getWeatherState(),
+            window.api.getEarthquakeState(),
         ]);
         if (gen !== formSessionGen) return;
         updateHardwareStatus(isConnected);
@@ -819,67 +1059,38 @@ async function loadDiagnostics() {
         } else {
             dom.diagDeviceInfo.textContent = 'No Busylight device connected.';
         }
+
+        cachedWeather = weather;
+        cachedQuakeState = eqState;
+        renderDiagnosticsWeatherSummary(cachedWeather, activeFeedId);
+        window.earthquakeUI.renderDiagnosticsQuakeStatus(
+            cachedQuakeState,
+            collectCurrentSettingsObject({}),
+            cachedWeather,
+            Boolean(cachedWeather && cachedWeather.isNight && dom.sunsetSunrise.checked),
+            { infoEl: dom.diagQuakeInfo, dismissBtn: dom.diagQuakeDismiss },
+        );
     } catch (e) {
         if (gen !== formSessionGen) return;
-        dom.diagDeviceInfo.textContent = 'Error fetching device info.';
+        dom.diagDeviceInfo.textContent = 'Error loading diagnostics.';
         console.error(e);
     }
-
-    if (!dom.diagWeatherInfo) return;
-    dom.diagWeatherInfo.textContent = 'Fetching weather data...';
-
-    try {
-        const weather = await window.api.getWeatherState();
-        if (gen !== formSessionGen) return;
-        cachedDiagWeather = weather;
-        activeDiagFeedId = 'blended';
-        renderDiagnosticsWeather(cachedDiagWeather, activeDiagFeedId);
-    } catch (e) {
-        if (gen !== formSessionGen) return;
-        if (dom.diagFeedTabs) dom.diagFeedTabs.style.display = 'none';
-        dom.diagWeatherInfo.textContent = 'Error fetching weather data.';
-        console.error(e);
-    }
-
     syncWindowSize();
 }
 
-/**
- * Exits Diagnostics Mode UI and resets manual test controls back to defaults.
- * @param {boolean} [notifyBackend=true] Whether to notify the backend if manual mode was active.
- */
-function exitDiagnosticsUI(notifyBackend = true) {
+function exitManualModeIfActive(notifyBackend = true) {
     const wasManualMode = Boolean(dom.diagManualMode && dom.diagManualMode.checked);
-    if (dom.diagnosticsView) dom.diagnosticsView.style.display = 'none';
-    if (dom.mainSettings) dom.mainSettings.style.display = 'block';
     if (dom.diagManualMode) dom.diagManualMode.checked = false;
     if (dom.diagPulse) dom.diagPulse.checked = false;
-    updateManualModeUI();
+    if (dom.diagControls) {
+        dom.diagControls.style.opacity = '0.5';
+        dom.diagControls.style.pointerEvents = 'none';
+    }
     if (notifyBackend && wasManualMode) {
         window.api.setManualMode(false);
     }
 }
 
-/**
- * Switches between the Settings view and Diagnostics Mode, restoring live weather on exit.
- * @param {boolean} show
- */
-function toggleDiagnostics(show) {
-    if (show) {
-        dom.mainSettings.style.display = 'none';
-        dom.diagnosticsView.style.display = 'block';
-        loadDiagnostics();
-        dom.diagTemp.dispatchEvent(new Event('input'));
-    } else {
-        exitDiagnosticsUI(true);
-    }
-
-    syncWindowSize();
-}
-
-/**
- * Syncs interactive opacity/pointer-events for Diagnostics test sliders.
- */
 function updateManualModeUI() {
     if (dom.diagManualMode.checked) {
         dom.diagControls.style.opacity = '1';
@@ -891,39 +1102,80 @@ function updateManualModeUI() {
     }
 }
 
-/**
- * Sends current Diagnostics slider values directly to the Busylight hardware controller.
- */
 function pushManualState() {
     if (!dom.diagManualMode.checked) return;
 
     window.api.applyManualState({
         temp: parseInt(dom.diagTemp.value, 10),
         pulse: dom.diagPulse.checked,
-        maxBrightness: 100, // Full brightness guarantees test visibility
+        maxBrightness: 100,
         pulseSpeed: MANUAL_TEST_PULSE_SPEED_MS,
     });
 }
 
-/**
- * Registers event listeners for Diagnostics view navigation and manual hardware controls.
- */
-function attachDiagnosticsListeners() {
-    dom.openDiagnostics.addEventListener('click', (e) => {
-        e.preventDefault();
-        toggleDiagnostics(true);
-    });
-
-    dom.diagClose.addEventListener('click', () => {
-        toggleDiagnostics(false);
-    });
-
+function attachFeedAndDiagnosticsListeners() {
     if (dom.diagFeedTabs) {
         dom.diagFeedTabs.querySelectorAll('.feed-tab').forEach((btn) => {
             btn.addEventListener('click', () => {
-                if (!cachedDiagWeather) return;
-                renderDiagnosticsWeather(cachedDiagWeather, btn.dataset.feedId);
+                if (!cachedWeather) return;
+                renderWeatherFeed(cachedWeather, btn.dataset.feedId);
                 syncWindowSize();
+            });
+        });
+    }
+
+    if (dom.weatherFeedDetails) {
+        dom.weatherFeedDetails.addEventListener('toggle', () => {
+            if (dom.weatherFeedDetails.open && cachedWeather) {
+                renderWeatherFeed(cachedWeather, activeFeedId);
+            }
+            syncWindowSize();
+        });
+    }
+
+    if (dom.quakeFeedDetails) {
+        dom.quakeFeedDetails.addEventListener('toggle', () => {
+            if (dom.quakeFeedDetails.open && !cachedQuakeState) {
+                refreshQuakeFeedNow();
+            }
+            syncWindowSize();
+        });
+    }
+
+    if (dom.quakeFeedRefresh) {
+        dom.quakeFeedRefresh.addEventListener('click', refreshQuakeFeedNow);
+    }
+
+    if (dom.diagQuakeDismiss) {
+        dom.diagQuakeDismiss.addEventListener('click', async () => {
+            await window.api.dismissEarthquakeAlert();
+            cachedQuakeState = await window.api.getEarthquakeState();
+            window.earthquakeUI.renderDiagnosticsQuakeStatus(
+                cachedQuakeState,
+                collectCurrentSettingsObject({}),
+                cachedWeather,
+                Boolean(cachedWeather && cachedWeather.isNight && dom.sunsetSunrise.checked),
+                { infoEl: dom.diagQuakeInfo, dismissBtn: dom.diagQuakeDismiss },
+            );
+            renderQuakeFeed();
+        });
+    }
+
+    if (dom.diagTestQuake) {
+        dom.diagTestQuake.addEventListener('click', async () => {
+            await window.api.testEarthquakeAlert({
+                lightPattern: dom.quakeLightPattern.value,
+                color: dom.quakeColor.value,
+                secondaryColor: dom.quakeSecondaryColor.value,
+                maxBrightness: parseInt(dom.maxBrightness.value, 10),
+                fullBrightness: dom.quakeFullBrightness.checked,
+                soundEnabled: dom.quakeSoundEnabled.checked,
+                soundDurationSec: parseInt(dom.quakeSoundDuration.value, 10) || 0,
+                soundTone: dom.quakeSoundTone.value,
+                soundVolume: parseInt(dom.quakeSoundVolume.value, 10),
+                signalFlashes: 4,
+                distanceUnit: getSelectedQuakeDistanceUnit(),
+                notifyWindows: dom.quakeNotifyWindows.checked,
             });
         });
     }

@@ -91,6 +91,35 @@ window.api = {
     getWeatherState: () => invoke('get_weather_state'),
 
     // -------------------------------------------------------------------------
+    // Earthquake Monitoring
+    // -------------------------------------------------------------------------
+
+    /**
+     * Retrieves the latest cached `EarthquakeState` snapshot, or `null` if not fetched yet.
+     * @returns {Promise<Object | null>}
+     */
+    getEarthquakeState: () => invoke('get_earthquake_state'),
+
+    /**
+     * Forces an immediate earthquake catalog refresh using cached coordinates.
+     * @returns {Promise<Object | null>}
+     */
+    refreshEarthquakeState: () => invoke('refresh_earthquake_state'),
+
+    /**
+     * Dismisses the active earthquake alert and immediately restores weather lighting.
+     * @returns {Promise<void>}
+     */
+    dismissEarthquakeAlert: () => invoke('dismiss_earthquake_alert'),
+
+    /**
+     * Previews configured earthquake alert pattern, optional chime, and optional toast.
+     * @param {Object} payload Matches `ManualQuakeTest` DTO in `models.rs`.
+     * @returns {Promise<void>}
+     */
+    testEarthquakeAlert: (payload) => invoke('test_earthquake_alert', { payload }),
+
+    // -------------------------------------------------------------------------
     // Hardware Diagnostics & Manual Override
     // -------------------------------------------------------------------------
 

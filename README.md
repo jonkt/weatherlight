@@ -1,10 +1,10 @@
 # WeatherLight
 
-WeatherLight is a lightweight, native ambient weather visualization tool for Windows that interfaces with a **Kuando Busylight** (and also works standalone as a system tray weather monitor without hardware attached). Built with **Tauri v2**, it runs quietly in your system tray, fetching local weather data and translating temperature and precipitation into continuous light patterns, stacked tray tooltips, and a dynamic tray icon.
+WeatherLight is a lightweight, native ambient weather and earthquake visualization tool for Windows that interfaces with a **Kuando Busylight** (and also works standalone as a system tray monitor without hardware attached). Built with **Tauri v2**, it runs quietly in your system tray, fetching local weather and seismic data and translating them into continuous light patterns, stacked tray tooltips, notifications, and a dynamic tray icon.
 
 ## Download
 
-Download the latest standalone portable Windows `.exe` (`WeatherLight-1.3.exe`) from:
+Download the latest standalone portable Windows `.exe` (`WeatherLight-1.4.1.exe`) from:
 - [GitHub Releases (Latest)](https://github.com/jonkt/weatherlight/releases/latest)
 - [Arguably.ltd](https://arguably.ltd/)
 
@@ -16,7 +16,8 @@ No installation is required — place the `.exe` anywhere and double-click to ru
 - **Smart Blend Forecasting**: Optionally combines **Open-Meteo** hourly forecasts with **OpenWeatherMap** live station readings and 3-hour blocks (with automatic provider failover), plus per-feed tabs in Diagnostics Mode.
 - **Flexible Off-Hours Schedule**: Automatically turns the light off either between local **sunset and sunrise** or on your own configurable **custom off/on hours**.
 - **Autostart & Hardware Auto-Detection**: Right-click the tray icon and select **Start with Windows** to launch on login; supports hot-plugging Kuando Busylight USB HID devices.
-- **Diagnostics Mode**: View live HID device details, inspect multi-day hourly/3-hour forecast feeds, and manually test temperatures and precipitation pulsing.
+- **Nearby Earthquake Alerts**: Monitors free, keyless regional seismic catalogs (**USGS** for North America, **JMA** for Japan, **GeoNet** for New Zealand, and **EMSC** for Europe/Australia/global, with automatic fallback). Filter using the **Smart** Allen–Wald–Worden (2012) felt-intensity MMI estimate or **Custom** magnitude, distance (`km` / `mi`), and depth thresholds. Customize alert duration (`1–60` min), light patterns (including **Signal**, which flashes the rounded estimated MMI count in repeating bursts), Night Mode break-through, optional Omega/Alpha Busylight audible tones with configurable duration, and portable Windows notifications with a tray alert ring and one-click dismiss.
+- **4-Tab Settings & Diagnostics**: Cleanly organized across **Configuration** (Location, Weather & Earthquake providers, plus expandable **Weather Forecast Feed** and **Earthquake Report Feed** accordions), **Weather Preferences**, **Earthquake Preferences**, and **Diagnostics** (live HID/weather/earthquake status with coordinates, plus manual temperature, pulse, and earthquake alert tests).
 
 ## Weather Providers & OpenWeatherMap API (Bring Your Own Key)
 WeatherLight supports three provider options in Settings:

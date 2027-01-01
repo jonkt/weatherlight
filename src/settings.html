@@ -32,12 +32,18 @@
 
         h2 {
             margin-top: 0;
-            font-size: 1.2rem;
+            font-size: 1.15rem;
             color: var(--text-secondary);
             border-bottom: 2px solid var(--primary);
-            padding-bottom: 10px;
+            padding-bottom: 8px;
             display: inline-block;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
+        }
+
+        h3 {
+            margin: 14px 0 10px 0;
+            font-size: 0.95rem;
+            color: var(--text);
         }
 
         /* Card wrapper allowed to grow naturally so ResizeObserver sizes the window accurately */
@@ -47,15 +53,75 @@
             border-radius: 8px;
         }
 
+        /* Primary 4-tab navigation bar */
+        .nav-tabs {
+            display: flex;
+            gap: 4px;
+            border-bottom: 2px solid #e0e6ed;
+            margin-bottom: 18px;
+        }
+
+        .nav-tab {
+            padding: 9px 14px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            background: transparent;
+            color: var(--text-secondary);
+            border: none;
+            border-bottom: 3px solid transparent;
+            border-radius: 4px 4px 0 0;
+            margin-bottom: -2px;
+            cursor: pointer;
+            transition: background 0.15s, color 0.15s, border-color 0.15s;
+        }
+
+        .nav-tab:hover {
+            background: #f0f5fa;
+            color: var(--text);
+        }
+
+        .nav-tab.active {
+            color: var(--primary);
+            border-bottom-color: var(--primary);
+            background: #f7fbff;
+        }
+
+        .tab-panel {
+            display: none;
+        }
+
+        .tab-panel.active {
+            display: block;
+        }
+
         .setting {
-            margin-bottom: 20px;
+            margin-bottom: 18px;
+        }
+
+        .setting-row {
+            display: flex;
+            gap: 18px;
+            margin-bottom: 16px;
+            align-items: flex-end;
+        }
+
+        .setting-col {
+            flex: 1;
+            min-width: 0;
         }
 
         label {
             display: block;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
             font-weight: 600;
             font-size: 0.9rem;
+        }
+
+        .hint {
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+            line-height: 1.35;
         }
 
         /* Shared form field & select wrapper chrome */
@@ -63,11 +129,11 @@
         .select-wrapper {
             width: 100%;
             display: block;
-            margin-bottom: 8px;
+            margin-bottom: 6px;
             background-color: #fff;
             border-radius: 4px;
-            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-            border: 1px solid transparent;
+            box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+            border: 1px solid #e0e0e0;
             transition: all 0.2s;
         }
 
@@ -75,8 +141,6 @@
             padding: 0;
             display: flex;
             align-items: center;
-            background: #fff;
-            border: 1px solid #e0e0e0;
         }
 
         .select-wrapper:hover {
@@ -88,7 +152,7 @@
             border: none;
             background: transparent;
             padding: 8px 10px;
-            font-size: 1rem;
+            font-size: 0.95rem;
             color: var(--text);
             font-family: inherit;
             margin: 0;
@@ -98,7 +162,6 @@
         }
 
         input[type="text"] {
-            border: 1px solid #e0e0e0;
             padding: 8px 10px;
         }
 
@@ -108,14 +171,27 @@
             box-shadow: 0 0 0 2px rgba(52, 152, 219, 0.2);
         }
 
-        input[type="text"]:disabled {
+        input[type="text"]:disabled,
+        input[type="color"]:disabled,
+        input[type="time"]:disabled {
             background-color: #f0f0f0;
             cursor: not-allowed;
             color: #999;
+            opacity: 0.6;
         }
 
         input[type="range"] {
             width: 100%;
+            cursor: pointer;
+        }
+
+        input[type="color"] {
+            width: 48px;
+            height: 34px;
+            padding: 2px;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+            background: #fff;
             cursor: pointer;
         }
 
@@ -126,8 +202,8 @@
         }
 
         .checkbox-container input {
-            margin-right: 12px;
-            transform: scale(1.2);
+            margin-right: 10px;
+            transform: scale(1.15);
             cursor: pointer;
         }
 
@@ -139,30 +215,152 @@
 
         .status {
             font-size: 0.85rem;
-            margin-top: 5px;
+            margin-top: 4px;
             display: block;
             min-height: 1.2em;
+        }
+
+        .status:empty {
+            display: none;
+        }
+
+        .help-icon {
+            cursor: pointer;
+            color: var(--primary);
+            font-size: 0.85em;
+            font-weight: 600;
+            border: 1px solid var(--primary);
+            border-radius: 50%;
+            width: 16px;
+            height: 16px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            user-select: none;
+        }
+
+        .help-icon:hover {
+            background: #eef7ff;
         }
 
         .range-value {
             float: right;
             font-weight: bold;
             color: var(--primary);
-            font-size: 0.9rem;
+            font-size: 0.88rem;
+        }
+
+        /* Expandable feed accordions on Configuration tab */
+        details.feed-section {
+            border: 1px solid #d5dde5;
+            border-radius: 6px;
+            padding: 10px 12px;
+            margin-bottom: 14px;
+            background: #fafcfe;
+        }
+
+        details.feed-section summary {
+            font-weight: 600;
+            font-size: 0.92rem;
+            color: var(--text);
+            cursor: pointer;
+            user-select: none;
+            list-style-position: inside;
+        }
+
+        details.feed-section[open] summary {
+            margin-bottom: 10px;
+            color: var(--primary);
+        }
+
+        .feed-table-wrap {
+            max-height: 210px;
+            overflow-y: auto;
+            background: #fff;
+            border: 1px solid #ccc;
+            border-radius: 4px;
+        }
+
+        .feed-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.79rem;
+            text-align: left;
+        }
+
+        .feed-table thead {
+            background: #f0f0f0;
+            position: sticky;
+            top: 0;
+        }
+
+        .feed-table th {
+            padding: 5px;
+            border-bottom: 1px solid #ccc;
+            white-space: nowrap;
+        }
+
+        .feed-toolbar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 8px;
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+        }
+
+        .btn-small {
+            padding: 4px 10px;
+            font-size: 0.8rem;
+            border: 1px solid var(--primary);
+            background: #fff;
+            color: var(--primary);
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        .btn-small:hover {
+            background: #eef7ff;
+        }
+
+        .btn-danger-small {
+            padding: 4px 10px;
+            font-size: 0.8rem;
+            border: 1px solid var(--danger);
+            background: #fff;
+            color: var(--danger);
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
+        .btn-danger-small:hover {
+            background: #fff1f1;
+        }
+
+        .mono-card {
+            font-family: monospace;
+            background: #eee;
+            padding: 10px;
+            border-radius: 4px;
+            font-size: 0.84rem;
+            color: #333;
+            line-height: 1.45;
         }
 
         .buttons {
-            margin-top: 20px;
+            margin-top: 18px;
             display: flex;
             justify-content: flex-end;
             gap: 10px;
         }
 
         button {
-            padding: 10px 20px;
+            padding: 9px 18px;
             border: none;
             border-radius: 4px;
-            font-size: 0.95rem;
+            font-size: 0.92rem;
             cursor: pointer;
             transition: background 0.2s;
         }
@@ -215,20 +413,21 @@
             border: 1px solid #ffeeba;
             padding: 10px;
             border-radius: 4px;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
             text-align: center;
-            font-size: 0.9rem;
+            font-size: 0.88rem;
         }
 
         .status-footer {
-            margin-top: 20px;
+            margin-top: 16px;
             padding-top: 10px;
             border-top: 1px solid var(--border);
-            font-size: 0.85rem;
+            font-size: 0.82rem;
             color: var(--text-secondary);
             display: flex;
             justify-content: space-between;
             align-items: center;
+            gap: 10px;
         }
 
         .connection-indicator {
@@ -247,7 +446,7 @@
             background-color: var(--danger);
         }
 
-        /* Provider breakdown tabs above Diagnostics forecast table in Smart Blend mode */
+        /* Provider breakdown tabs above Weather Forecast Feed table in Smart Blend mode */
         .feed-tabs {
             display: none;
             gap: 4px;
@@ -255,8 +454,8 @@
         }
 
         .feed-tab {
-            padding: 6px 12px;
-            font-size: 0.8rem;
+            padding: 5px 12px;
+            font-size: 0.78rem;
             font-weight: 600;
             background: #e9eef3;
             color: var(--text-secondary);
@@ -280,7 +479,7 @@
         }
 
         .schedule-options {
-            margin-left: 28px;
+            margin-left: 26px;
             margin-top: 10px;
             display: flex;
             flex-direction: column;
@@ -315,17 +514,66 @@
             font-size: 0.85rem;
             font-family: inherit;
         }
+
+        .sub-box {
+            background: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 6px;
+            padding: 12px 14px;
+            margin-bottom: 14px;
+        }
+
+        .sub-box-indented {
+            margin-left: 24px;
+            margin-top: 8px;
+        }
+
+        .color-row {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+
+        .color-field {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .color-field label {
+            margin: 0;
+            font-weight: normal;
+        }
     </style>
 </head>
 
 <body>
     <div class="container">
-        <!-- Main Configuration View -->
-        <div id="mainSettings">
-            <h2>Configuration</h2>
-            <div id="device-warning" class="warning-banner">Attach a Kuando Busylight for light control. <br>You can get
-                one at <a href="#" id="busylightLink"
-                    style="color: #856404; text-decoration: underline;">busylight.com</a></div>
+        <div id="device-warning" class="warning-banner">Attach a Kuando Busylight for light control. <br>You can get
+            one at <a href="#" id="busylightLink"
+                style="color: #856404; text-decoration: underline;">busylight.com</a></div>
+
+        <!-- 4-Tab Navigation Bar -->
+        <div class="nav-tabs" role="tablist">
+            <button type="button" class="nav-tab active" data-tab="configuration" role="tab">Configuration</button>
+            <button type="button" class="nav-tab" data-tab="weather" role="tab">Weather Preferences</button>
+            <button type="button" class="nav-tab" data-tab="earthquake" role="tab">Earthquake Preferences</button>
+            <button type="button" class="nav-tab" data-tab="diagnostics" role="tab">Diagnostics</button>
+        </div>
+
+        <!-- Tab 1: Configuration -->
+        <div id="tab-configuration" class="tab-panel active">
+            <!-- Location Settings -->
+            <div class="setting">
+                <label for="location">Location</label>
+                <div class="checkbox-container" style="margin-bottom: 8px;">
+                    <input type="checkbox" id="autoLocation">
+                    <label for="autoLocation">Auto-detect Location</label>
+                </div>
+                <input type="text" id="location" placeholder="City, Country">
+                <span id="location-status" class="status"></span>
+            </div>
 
             <!-- Weather API Provider -->
             <div class="setting">
@@ -359,6 +607,74 @@
                 <input type="text" id="apiKey" placeholder="Enter your API key" style="margin-top: 8px;">
             </div>
 
+            <!-- Earthquake Data Source -->
+            <div class="setting">
+                <label for="quakeProvider">Earthquake Data Source</label>
+                <div class="select-wrapper">
+                    <select id="quakeProvider">
+                        <option value="auto">Auto (Best Local Source)</option>
+                        <option value="usgs">USGS (Americas &amp; Global)</option>
+                        <option value="emsc">EMSC SeismicPortal (Europe, Australia &amp; Global)</option>
+                        <option value="jma">JMA (Japan)</option>
+                        <option value="geonet">GeoNet (New Zealand)</option>
+                    </select>
+                </div>
+                <div class="hint">Auto selects USGS (North America), JMA (Japan), GeoNet (New Zealand), or EMSC (Europe, Australia &amp; global) with automatic fallback. All feeds are free and require no API key.</div>
+            </div>
+
+            <!-- Expandable Weather Forecast Feed (moved from Diagnostics) -->
+            <details id="weatherFeedDetails" class="feed-section">
+                <summary>Weather Forecast Feed</summary>
+                <div style="font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 8px;">
+                    Alerts &amp; light pulsing trigger at &ge;35% probability or &ge;0.5 mm/hr accumulation.
+                </div>
+                <div id="diag-feed-tabs" class="feed-tabs">
+                    <button type="button" class="feed-tab active" data-feed-id="blended">Smart Blend</button>
+                    <button type="button" class="feed-tab" data-feed-id="open-meteo">Open-Meteo</button>
+                    <button type="button" class="feed-tab" data-feed-id="openweathermap">OpenWeatherMap</button>
+                </div>
+                <div id="diag-table-wrap" class="feed-table-wrap">
+                    <table class="feed-table">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Temp</th>
+                                <th>Precip %</th>
+                                <th>Type</th>
+                            </tr>
+                        </thead>
+                        <tbody id="diag-forecast-table"></tbody>
+                    </table>
+                </div>
+            </details>
+
+            <!-- Expandable Earthquake Report Feed -->
+            <details id="quakeFeedDetails" class="feed-section">
+                <summary>Earthquake Report Feed</summary>
+                <div class="feed-toolbar">
+                    <span id="quake-feed-status">Expand to load recent earthquakes near your location.</span>
+                    <button type="button" id="quake-feed-refresh" class="btn-small">Refresh</button>
+                </div>
+                <div class="feed-table-wrap">
+                    <table class="feed-table">
+                        <thead>
+                            <tr>
+                                <th>Time</th>
+                                <th>Mag</th>
+                                <th>Dist</th>
+                                <th>Depth</th>
+                                <th>Est. Shaking</th>
+                                <th>Location</th>
+                            </tr>
+                        </thead>
+                        <tbody id="quake-feed-table"></tbody>
+                    </table>
+                </div>
+            </details>
+        </div>
+
+        <!-- Tab 2: Weather Preferences -->
+        <div id="tab-weather" class="tab-panel">
             <!-- Temperature Display Units -->
             <div class="setting">
                 <label>Temperature Unit</label>
@@ -374,21 +690,8 @@
                 </div>
             </div>
 
-            <!-- Location Resolution -->
-            <div class="setting">
-                <label for="location">Location</label>
-                <div class="checkbox-container" style="margin-bottom: 10px;">
-                    <input type="checkbox" id="autoLocation">
-                    <label for="autoLocation" style="font-weight: normal;">Auto-detect Location</label>
-                </div>
-                <input type="text" id="location" placeholder="City, Country">
-                <span id="location-status" class="status"></span>
-            </div>
-
-            <!-- Forecast Horizons & LED Behavior -->
-            <h2>Forecast Preferences</h2>
-            <div style="display: flex; gap: 20px; margin-bottom: 20px;">
-                <div style="flex: 1; min-width: 0; padding: 4px;">
+            <div class="setting-row">
+                <div class="setting-col">
                     <label for="tempHorizon">High Temperature to Display</label>
                     <div class="select-wrapper">
                         <select id="tempHorizon">
@@ -399,7 +702,7 @@
                         </select>
                     </div>
                 </div>
-                <div style="flex: 1; min-width: 0; padding: 4px;">
+                <div class="setting-col">
                     <label for="precipHorizon">Pulse for Rain/Snow</label>
                     <div class="select-wrapper">
                         <select id="precipHorizon">
@@ -450,58 +753,203 @@
                     </div>
                 </div>
             </div>
+        </div>
 
-            <div class="buttons">
-                <button id="close">Close</button>
-                <button id="apply" disabled>Apply</button>
-                <button id="save">Save &amp; Close</button>
+        <!-- Tab 3: Earthquake Preferences -->
+        <div id="tab-earthquake" class="tab-panel">
+            <div class="setting">
+                <div class="checkbox-container">
+                    <input type="checkbox" id="quakeEnabled">
+                    <label for="quakeEnabled" style="font-weight: 600;">Alert on nearby earthquakes</label>
+                </div>
+                <div class="hint">Awareness alerts arrive 1–5 minutes after shaking begins (not an early-warning system).</div>
+            </div>
+
+            <div id="quakeOptionsContainer">
+                <!-- Detection Filter Mode -->
+                <div class="sub-box">
+                    <label style="margin-bottom: 8px;">Trigger Thresholds</label>
+                    <div class="schedule-option" style="margin-bottom: 6px;">
+                        <input type="radio" id="quakeFilterFelt" name="quakeFilterMode" value="felt" checked>
+                        <label for="quakeFilterFelt"><strong>Smart</strong> — Likely felt at my location</label>
+                    </div>
+                    <div id="quakeFeltOptions" class="sub-box-indented" style="margin-bottom: 12px;">
+                        <label for="quakeMinMmi" style="font-weight: normal; font-size: 0.85rem;">Minimum Shaking Sensitivity</label>
+                        <div class="select-wrapper">
+                            <select id="quakeMinMmi">
+                                <option value="2.5">MMI 2.5+ — Weak / Barely felt</option>
+                                <option value="3.0">MMI 3.0+ — Noticeable indoors (Recommended)</option>
+                                <option value="4.0">MMI 4.0+ — Light shaking</option>
+                                <option value="5.0">MMI 5.0+ — Moderate shaking</option>
+                            </select>
+                        </div>
+                        <div class="hint">Estimates local shaking from magnitude, distance, and depth using the Allen–Wald–Worden (2012) intensity model.</div>
+                    </div>
+
+                    <div class="schedule-option">
+                        <input type="radio" id="quakeFilterCustom" name="quakeFilterMode" value="custom">
+                        <label for="quakeFilterCustom"><strong>Custom</strong> — Set magnitude, distance, and depth manually</label>
+                    </div>
+                    <div id="quakeCustomOptions" class="sub-box-indented" style="display: none;">
+                        <div class="setting" style="margin-bottom: 12px;">
+                            <span class="range-value" id="quakeMinMagValue">M4.0</span>
+                            <label for="quakeMinMag" style="font-weight: normal;">Minimum Magnitude</label>
+                            <input type="range" id="quakeMinMag" min="1.5" max="7.5" step="0.1" value="4.0">
+                        </div>
+                        <div class="setting" style="margin-bottom: 12px;">
+                            <label style="font-weight: normal; font-size: 0.85rem; margin-bottom: 6px;">Distance Unit</label>
+                            <div style="display: flex; gap: 20px;">
+                                <div class="checkbox-container">
+                                    <input type="radio" id="quakeDistKm" name="quakeDistanceUnit" value="km" checked>
+                                    <label for="quakeDistKm">Kilometers (km)</label>
+                                </div>
+                                <div class="checkbox-container">
+                                    <input type="radio" id="quakeDistMi" name="quakeDistanceUnit" value="mi">
+                                    <label for="quakeDistMi">Miles (mi)</label>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="setting" style="margin-bottom: 12px;">
+                            <span class="range-value" id="quakeMaxRadiusValue">150 km</span>
+                            <label for="quakeMaxRadius" style="font-weight: normal;">Max Distance from Location</label>
+                            <input type="range" id="quakeMaxRadius" min="25" max="1000" step="25" value="150">
+                        </div>
+                        <div class="setting" style="margin-bottom: 4px;">
+                            <span class="range-value" id="quakeMaxDepthValue">Any</span>
+                            <label for="quakeMaxDepth" style="font-weight: normal;">Max Depth</label>
+                            <input type="range" id="quakeMaxDepth" min="10" max="700" step="10" value="700">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Alert Duration Slider (1–60 minutes, 1-minute increments) -->
+                <div class="setting">
+                    <span class="range-value" id="quakeDurationValue">15 min</span>
+                    <label for="quakeDuration">Alert Duration</label>
+                    <input type="range" id="quakeDuration" min="1" max="60" step="1" value="15">
+                </div>
+
+                <!-- Light Behavior -->
+                <div class="sub-box" id="quakeLightBox">
+                    <label style="margin-bottom: 8px;">Busylight Behavior</label>
+                    <div class="setting-row" style="margin-bottom: 12px; align-items: center;">
+                        <div class="setting-col">
+                            <label for="quakeLightPattern" style="font-weight: normal;">Pattern</label>
+                            <div class="select-wrapper" style="margin-bottom: 0;">
+                                <select id="quakeLightPattern">
+                                    <option value="alternating">Alternating Two-Color</option>
+                                    <option value="strobe">Strobe (On/Off Flash)</option>
+                                    <option value="signal">Signal (Flashes Estimated MMI)</option>
+                                    <option value="fast_pulse">Fast Pulse</option>
+                                    <option value="pulse">Slow Pulse</option>
+                                    <option value="solid">Solid Color</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="color-row">
+                            <div class="color-field">
+                                <input type="color" id="quakeColor" value="#ff0000">
+                                <label for="quakeColor">Color</label>
+                            </div>
+                            <div class="color-field" id="quakeSecondaryColorWrap">
+                                <input type="color" id="quakeSecondaryColor" value="#ffffff">
+                                <label for="quakeSecondaryColor">Secondary</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="quakeSignalHint" class="hint" style="display: none; margin-bottom: 10px;">
+                        Flashes the rounded local shaking intensity (MMI 1–10) in repeating bursts (e.g., 4 flashes = MMI 4 Light shaking), separated by a pause.
+                    </div>
+
+                    <div class="checkbox-container" style="margin-bottom: 8px;">
+                        <input type="checkbox" id="quakeFullBrightness" checked>
+                        <label for="quakeFullBrightness">Override brightness to 100% during alerts</label>
+                    </div>
+                    <div class="checkbox-container" style="gap: 8px;">
+                        <input type="checkbox" id="quakeBreakNightMode" style="margin-right: 2px;">
+                        <label for="quakeBreakNightMode">Break through scheduled off-hours / Night Mode</label>
+                        <span id="quakeBreakNightHelpIcon" class="help-icon" role="button" tabindex="0"
+                            title="If you set a quiet schedule in Weather Preferences to turn the light off at night, checking this lets earthquake alerts override that schedule and illuminate (and sound a tone, if enabled).">?</span>
+                    </div>
+                    <div id="quakeBreakNightHelp"
+                        style="display: none; background: #eef7ff; padding: 10px; border-radius: 4px; margin: 8px 0 0 26px; font-size: 0.85rem; border-left: 3px solid var(--primary); line-height: 1.4;">
+                        When you enable <strong>Turn off light on a schedule</strong> in Weather Preferences, the Busylight stays dark during your quiet hours. Leave this unchecked to stay undisturbed overnight, or check it so nearby earthquake alerts override your schedule to light up (and play the audible tone, if enabled).
+                    </div>
+                </div>
+
+                <!-- Audio & Windows Notification -->
+                <div class="sub-box" style="margin-bottom: 8px;">
+                    <div id="quakeSoundSection" style="margin-bottom: 12px;">
+                        <div class="checkbox-container">
+                            <input type="checkbox" id="quakeSoundEnabled">
+                            <label for="quakeSoundEnabled">Play Busylight audible tone (Omega/Alpha only)</label>
+                        </div>
+                        <div id="quakeSoundOptions" class="sub-box-indented" style="display: none;">
+                            <div class="setting-row" style="margin-bottom: 10px; align-items: flex-end;">
+                                <div class="setting-col">
+                                    <label for="quakeSoundTone" style="font-weight: normal;">Tone</label>
+                                    <div class="select-wrapper" style="margin-bottom: 0;">
+                                        <select id="quakeSoundTone">
+                                            <option value="kuando_train">Kuando Train</option>
+                                            <option value="telephone_nordic">Telephone Nordic</option>
+                                            <option value="telephone_original">Telephone Original</option>
+                                            <option value="telephone_pick_me_up">Telephone Pick Me Up</option>
+                                            <option value="open_office">Open Office</option>
+                                            <option value="quiet">Quiet</option>
+                                            <option value="funky">Funky</option>
+                                            <option value="fairy_tale">Fairy Tale</option>
+                                            <option value="buzz">Buzz</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="setting-col">
+                                    <label for="quakeSoundDuration" style="font-weight: normal;">Duration</label>
+                                    <div class="select-wrapper" style="margin-bottom: 0;">
+                                        <select id="quakeSoundDuration">
+                                            <option value="0">Match alert duration</option>
+                                            <option value="5">5 seconds</option>
+                                            <option value="10">10 seconds</option>
+                                            <option value="30">30 seconds</option>
+                                            <option value="60">1 minute</option>
+                                            <option value="300">5 minutes</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="setting" style="margin-bottom: 0;">
+                                <span class="range-value" id="quakeSoundVolumeValue">3 / 7</span>
+                                <label for="quakeSoundVolume" style="font-weight: normal;">Volume</label>
+                                <input type="range" id="quakeSoundVolume" min="1" max="7" step="1" value="3">
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="checkbox-container">
+                        <input type="checkbox" id="quakeNotifyWindows" checked>
+                        <label for="quakeNotifyWindows">Show Windows notification when an earthquake is detected</label>
+                    </div>
+                </div>
             </div>
         </div>
 
-        <!-- Diagnostics & Live Hardware Testing View -->
-        <div id="diagnosticsView" style="display: none;">
-            <h2>Diagnostics Mode</h2>
-
+        <!-- Tab 4: Diagnostics -->
+        <div id="tab-diagnostics" class="tab-panel">
             <div class="setting">
                 <label>Device Information</label>
-                <div id="diag-device-info"
-                    style="font-family: monospace; background: #eee; padding: 10px; border-radius: 4px; font-size: 0.85rem; color: #333;">
-                    Loading...
-                </div>
+                <div id="diag-device-info" class="mono-card">Loading...</div>
             </div>
 
             <div class="setting">
                 <label>Weather Feed Status</label>
-                <div id="diag-weather-info"
-                    style="font-family: monospace; background: #eee; padding: 10px; border-radius: 4px; font-size: 0.85rem; color: #333;">
-                    Waiting for data...
-                </div>
+                <div id="diag-weather-info" class="mono-card">Waiting for data...</div>
             </div>
 
             <div class="setting">
-                <label>Forecast Feed Data</label>
-                <div style="font-size: 0.78rem; color: var(--text-secondary); margin-top: -4px; margin-bottom: 8px;">
-                    Alerts &amp; light pulsing trigger at &ge;35% probability or &ge;0.5 mm/hr accumulation.
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <label style="margin: 0;">Earthquake Monitor Status</label>
+                    <button type="button" id="diag-quake-dismiss" class="btn-danger-small" style="display: none;">Dismiss Active Alert</button>
                 </div>
-                <div id="diag-feed-tabs" class="feed-tabs">
-                    <button type="button" class="feed-tab active" data-feed-id="blended">Smart Blend</button>
-                    <button type="button" class="feed-tab" data-feed-id="open-meteo">Open-Meteo</button>
-                    <button type="button" class="feed-tab" data-feed-id="openweathermap">OpenWeatherMap</button>
-                </div>
-                <div id="diag-table-wrap"
-                    style="max-height: 200px; overflow-y: auto; background: #fff; border: 1px solid #ccc; border-radius: 4px;">
-                    <table style="width: 100%; border-collapse: collapse; font-size: 0.8rem; text-align: left;">
-                        <thead style="background: #f0f0f0; position: sticky; top: 0;">
-                            <tr>
-                                <th style="padding: 5px; border-bottom: 1px solid #ccc;">Time</th>
-                                <th style="padding: 5px; border-bottom: 1px solid #ccc;">Temp</th>
-                                <th style="padding: 5px; border-bottom: 1px solid #ccc;">Precip %</th>
-                                <th style="padding: 5px; border-bottom: 1px solid #ccc;">Type</th>
-                            </tr>
-                        </thead>
-                        <tbody id="diag-forecast-table"></tbody>
-                    </table>
-                </div>
+                <div id="diag-quake-info" class="mono-card">Waiting for data...</div>
             </div>
 
             <div class="setting checkbox-container" style="background: #eef7ff; padding: 10px; border-radius: 4px;">
@@ -517,35 +965,46 @@
                     <input type="range" id="diag-temp" min="-30" max="50" step="1" value="20">
                 </div>
 
-                <div class="setting checkbox-container">
-                    <input type="checkbox" id="diag-pulse">
-                    <label for="diag-pulse">Test Precipitation Pulse</label>
+                <div class="setting" style="display: flex; justify-content: space-between; align-items: center; gap: 12px;">
+                    <div class="checkbox-container">
+                        <input type="checkbox" id="diag-pulse">
+                        <label for="diag-pulse">Test Precipitation Pulse</label>
+                    </div>
+                    <button type="button" id="diag-test-quake" class="btn-small">Test Earthquake Alert</button>
                 </div>
-            </div>
-
-            <div class="buttons" style="margin-top: 30px;">
-                <button id="diag-close" style="width: 100%;">Close Diagnostics</button>
             </div>
         </div>
 
-        <!-- Persistent Status & Navigation Footer -->
+        <!-- Shared Action Buttons -->
+        <div class="buttons">
+            <button id="close">Close</button>
+            <button id="apply" disabled>Apply</button>
+            <button id="save">Save &amp; Close</button>
+        </div>
+
+        <!-- Persistent Status & Attribution Footer -->
         <div class="status-footer">
             <div id="connection-status">
                 <span class="connection-indicator disconnected"></span>
                 Detecting hardware...
             </div>
-            <div style="font-size: 0.8rem; color: #999;">
-                Weather data by
+            <div style="font-size: 0.78rem; color: #999;">
+                Weather by
                 <span id="footerOpenMeteoWrap"><a href="#" id="openMeteoLink"
-                        style="color: #999; text-decoration: underline;">Open-Meteo.com</a></span><span
+                        style="color: #999; text-decoration: underline;">Open-Meteo</a></span><span
                     id="footerBothSep" style="display: none;"> &amp; </span><span id="footerOwmWrap"
                     style="display: none;"><a href="#" id="owmFooterLink"
-                        style="color: #999; text-decoration: underline;">OpenWeatherMap.org</a></span>
-                | <a href="#" id="openDiagnostics" style="color: #999; text-decoration: underline;">Diagnostics</a>
+                        style="color: #999; text-decoration: underline;">OpenWeatherMap</a></span>
+                &middot; Quakes by
+                <a href="#" id="usgsLink" style="color: #999; text-decoration: underline;">USGS</a> /
+                <a href="#" id="emscLink" style="color: #999; text-decoration: underline;">EMSC</a> /
+                <a href="#" id="jmaLink" style="color: #999; text-decoration: underline;">JMA</a> /
+                <a href="#" id="geonetLink" style="color: #999; text-decoration: underline;">GeoNet</a>
             </div>
         </div>
     </div>
     <script src="api.js"></script>
+    <script src="earthquake_ui.js"></script>
     <script src="settings.js"></script>
 </body>
 

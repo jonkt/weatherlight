@@ -48,6 +48,44 @@ pub struct AppConfig {
     pub temp_horizon: String,
     /// Precipitation lookahead mode: `"immediate"`, `"short"`, `"today"`, `"day"`, or `"none"`.
     pub precip_horizon: String,
+    /// Enables nearby earthquake awareness alerts.
+    pub quake_enabled: bool,
+    /// Earthquake catalog source: `"auto"`, `"usgs"`, `"emsc"`, `"jma"`, or `"geonet"`.
+    pub quake_provider: String,
+    /// Filtering mode: `"felt"` (Allen–Wald–Worden MMI) or `"custom"` (mag/radius/depth).
+    pub quake_filter_mode: String,
+    /// Display unit for earthquake distance and depth: `"km"` or `"mi"`.
+    pub quake_distance_unit: String,
+    /// Minimum estimated local MMI shaking threshold in `"felt"` mode.
+    pub quake_min_mmi: f64,
+    /// Minimum magnitude threshold in `"custom"` mode.
+    pub quake_min_magnitude: f64,
+    /// Maximum surface distance from the user's location in km in `"custom"` mode.
+    pub quake_max_radius_km: f64,
+    /// Maximum hypocentral depth in km in `"custom"` mode (`>= 700.0` means unlimited).
+    pub quake_max_depth_km: f64,
+    /// Duration in minutes (`1..=60`) an active earthquake alert remains lit.
+    pub quake_alert_duration_min: u64,
+    /// Light animation pattern: `"solid"`, `"pulse"`, `"fast_pulse"`, `"strobe"`, `"signal"`, or `"alternating"`.
+    pub quake_light_pattern: String,
+    /// Primary hex color for earthquake alerts.
+    pub quake_color: String,
+    /// Secondary hex color used when `quake_light_pattern == "alternating"`.
+    pub quake_secondary_color: String,
+    /// When `true`, overrides `max_brightness` to `100%` during earthquake alerts.
+    pub quake_full_brightness: bool,
+    /// When `true`, allows earthquake alerts to illuminate even during scheduled Night Mode.
+    pub quake_break_night_mode: bool,
+    /// Enables an audible tone on Omega/Alpha Busylights when an earthquake triggers.
+    pub quake_sound_enabled: bool,
+    /// Audible tone duration in seconds (`0` = match alert duration; otherwise fixed duration).
+    pub quake_sound_duration_sec: u64,
+    /// Built-in Kuando ringtone key (e.g., `"kuando_train"`).
+    pub quake_sound_tone: String,
+    /// Kuando hardware speaker volume (`1..=7`).
+    pub quake_sound_volume: u8,
+    /// Enables a Windows system tray toast notification when an earthquake triggers.
+    pub quake_notify_windows: bool,
 }
 
 impl Default for AppConfig {
@@ -68,6 +106,25 @@ impl Default for AppConfig {
             night_end_time: "07:00".to_string(),
             temp_horizon: "current".to_string(),
             precip_horizon: "immediate".to_string(),
+            quake_enabled: false,
+            quake_provider: "auto".to_string(),
+            quake_filter_mode: "felt".to_string(),
+            quake_distance_unit: "km".to_string(),
+            quake_min_mmi: 3.0,
+            quake_min_magnitude: 4.0,
+            quake_max_radius_km: 150.0,
+            quake_max_depth_km: 700.0,
+            quake_alert_duration_min: 15,
+            quake_light_pattern: "alternating".to_string(),
+            quake_color: "#ff0000".to_string(),
+            quake_secondary_color: "#ffffff".to_string(),
+            quake_full_brightness: true,
+            quake_break_night_mode: false,
+            quake_sound_enabled: false,
+            quake_sound_duration_sec: 0,
+            quake_sound_tone: "kuando_train".to_string(),
+            quake_sound_volume: 3,
+            quake_notify_windows: true,
         }
     }
 }
@@ -93,6 +150,15 @@ impl AppConfig {
             (temp_c * 9.0 / 5.0) + 32.0
         } else {
             temp_c
+        }
+    }
+
+    /// Converts an internal distance in kilometers into `self.quake_distance_unit` (`"mi"` or `"km"`).
+    pub fn format_distance(&self, km: f64) -> (f64, &'static str) {
+        if self.quake_distance_unit.eq_ignore_ascii_case("mi") {
+            (km * 0.621371, "mi")
+        } else {
+            (km, "km")
         }
     }
 }
@@ -148,6 +214,26 @@ mod tests {
         assert_eq!(cfg.night_end_time, "07:00");
         assert_eq!(cfg.temp_horizon, "current");
         assert_eq!(cfg.precip_horizon, "immediate");
+        assert!(!cfg.quake_enabled);
+        assert_eq!(cfg.quake_provider, "auto");
+        assert_eq!(cfg.quake_filter_mode, "felt");
+        assert_eq!(cfg.quake_distance_unit, "km");
+        assert_eq!(cfg.quake_min_mmi, 3.0);
+        assert_eq!(cfg.quake_min_magnitude, 4.0);
+        assert_eq!(cfg.quake_max_radius_km, 150.0);
+        assert_eq!(cfg.quake_max_depth_km, 700.0);
+        assert_eq!(cfg.quake_alert_duration_min, 15);
+        assert_eq!(cfg.quake_light_pattern, "alternating");
+        assert_eq!(cfg.quake_color, "#ff0000");
+        assert_eq!(cfg.quake_secondary_color, "#ffffff");
+        assert!(cfg.quake_full_brightness);
+        assert!(!cfg.quake_break_night_mode);
+        assert!(!cfg.quake_sound_enabled);
+        assert_eq!(cfg.quake_sound_duration_sec, 0);
+        assert_eq!(cfg.quake_sound_tone, "kuando_train");
+        assert_eq!(cfg.quake_sound_volume, 3);
+        assert!(cfg.quake_notify_windows);
+        assert_eq!(cfg.format_distance(100.0), (100.0, "km"));
     }
 
     #[test]
@@ -155,12 +241,22 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.provider = "openweathermap".to_string();
         cfg.unit = "F".to_string();
+        // Temperature unit alone must not change earthquake distance unit.
+        assert_eq!(cfg.format_distance(100.0), (100.0, "km"));
         cfg.auto_start = true;
         cfg.max_brightness = 85;
         cfg.night_mode_type = "custom".to_string();
         cfg.night_start_time = "21:30".to_string();
         cfg.night_end_time = "06:45".to_string();
         cfg.temp_horizon = "today_high".to_string();
+        cfg.quake_enabled = true;
+        cfg.quake_provider = "geonet".to_string();
+        cfg.quake_filter_mode = "custom".to_string();
+        cfg.quake_distance_unit = "mi".to_string();
+        cfg.quake_alert_duration_min = 25;
+        cfg.quake_break_night_mode = true;
+        cfg.quake_sound_enabled = true;
+        cfg.quake_sound_duration_sec = 30;
 
         let json = serde_json::to_string(&cfg).expect("serialize AppConfig");
         assert!(json.contains("\"autoLocation\""));
@@ -170,6 +266,17 @@ mod tests {
         assert!(json.contains("\"nightStartTime\":\"21:30\""));
         assert!(json.contains("\"nightEndTime\":\"06:45\""));
         assert!(json.contains("\"tempHorizon\":\"today_high\""));
+        assert!(json.contains("\"quakeEnabled\":true"));
+        assert!(json.contains("\"quakeProvider\":\"geonet\""));
+        assert!(json.contains("\"quakeFilterMode\":\"custom\""));
+        assert!(json.contains("\"quakeDistanceUnit\":\"mi\""));
+        assert!(json.contains("\"quakeAlertDurationMin\":25"));
+        assert!(json.contains("\"quakeBreakNightMode\":true"));
+        assert!(json.contains("\"quakeSoundEnabled\":true"));
+        assert!(json.contains("\"quakeSoundDurationSec\":30"));
+        let (dist_mi, unit) = cfg.format_distance(100.0);
+        assert_eq!(unit, "mi");
+        assert!((dist_mi - 62.1371).abs() < 0.01);
 
         let decoded: AppConfig = serde_json::from_str(&json).expect("deserialize AppConfig");
         assert_eq!(decoded, cfg);

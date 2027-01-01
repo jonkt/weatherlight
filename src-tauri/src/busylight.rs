@@ -165,55 +165,136 @@ fn stabilize_pulse_channel(c: u8, c_max: u8, power_high: f32, power_factor: f32)
     }
 }
 
-/// Computes the exact `(r, g, b)` hardware PWM triplet for a pulse cycle at `elapsed_ms`.
+/// Hardware `buffer[8]` value that mutes Kuando Omega/Alpha audio output.
+const AUDIO_MUTE_BYTE: u8 = 128;
+
+/// Hardware `buffer[8]` value that leaves any currently playing tone running without restarting it.
+const AUDIO_KEEP_PLAYING_BYTE: u8 = 0;
+
+/// Animation mode executed by the 30 FPS Busylight background worker thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LightPattern {
+    /// Smooth raised-cosine breathing pulse using the flicker-stabilized channel floor.
+    Breathing,
+    /// Crisp on/off square-wave strobe (avoids the `1..=12` beat-flicker zone entirely).
+    Strobe,
+    /// Crisp two-color alternating flash between `color_srgb` and `secondary_color_srgb`.
+    Alternating,
+    /// Maritime group-flashing beacon conveying rounded local MMI (`1..=10`) flashes per cycle.
+    Signal,
+}
+
+/// Maps a Kuando built-in ringtone name and volume (`1..=7`) to its HID `buffer[8]` command byte.
 ///
-/// Extracted as a pure function so pulse easing, perceived brightness mapping, and hardware-PWM
-/// stabilization can be reasoned about and unit-tested deterministically without HID hardware.
+/// Returns `AUDIO_MUTE_BYTE` (`128`) for muted (`volume == 0`) or unrecognized tone names.
+pub fn ringtone_byte(tone: &str, volume: u8) -> u8 {
+    if volume == 0 {
+        return AUDIO_MUTE_BYTE;
+    }
+    let base = match tone {
+        "open_office" => 136u8,
+        "quiet" => 144u8,
+        "funky" => 152u8,
+        "fairy_tale" => 160u8,
+        "kuando_train" => 168u8,
+        "telephone_nordic" => 176u8,
+        "telephone_original" => 184u8,
+        "telephone_pick_me_up" => 192u8,
+        "buzz" => 216u8,
+        _ => return AUDIO_MUTE_BYTE,
+    };
+    base + volume.clamp(1, 7)
+}
+
+/// Computes the exact `(r, g, b)` hardware PWM triplet for an animation cycle at `elapsed_ms`.
+///
+/// Extracted as a pure function so pulse easing, strobe/alternating patterns, perceived brightness
+/// mapping, and hardware-PWM stabilization can be unit-tested deterministically without HID hardware.
 pub fn compute_pulse_frame(state: &PulseState, elapsed_ms: u64) -> (u8, u8, u8) {
     let speed_ms = state.speed_ms.max(2);
     let position = elapsed_ms % speed_ms;
     let half_speed = speed_ms / 2;
 
-    let linear_progress = if position < half_speed {
-        // High -> Low half-cycle
-        position as f32 / half_speed as f32
-    } else {
-        // Low -> High half-cycle
-        (position - half_speed) as f32 / half_speed as f32
+    match state.pattern {
+        LightPattern::Signal => {
+            const FLASH_ON_MS: u64 = 220;
+            const FLASH_SLOT_MS: u64 = 440; // 220ms ON + 220ms OFF
+            const GROUP_PAUSE_MS: u64 = 1400; // yields 1620ms total dark gap between groups
+            let count = state.signal_flashes.clamp(1, 10) as u64;
+            let burst_ms = count * FLASH_SLOT_MS;
+            let cycle_ms = burst_ms + GROUP_PAUSE_MS;
+            let pos = elapsed_ms % cycle_ms;
+            if pos < burst_ms && (pos % FLASH_SLOT_MS) < FLASH_ON_MS {
+                let (power_high, _) =
+                    compute_pulse_power_bounds(state.color_srgb, state.pct_high, state.pct_low);
+                scale_color_with_power(state.color_srgb, power_high)
+            } else {
+                (0, 0, 0)
+            }
+        }
+        LightPattern::Strobe => {
+            if position < half_speed {
+                let (power_high, _) =
+                    compute_pulse_power_bounds(state.color_srgb, state.pct_high, state.pct_low);
+                scale_color_with_power(state.color_srgb, power_high)
+            } else {
+                (0, 0, 0)
+            }
+        }
+        LightPattern::Alternating => {
+            let color = if position < half_speed {
+                state.color_srgb
+            } else {
+                state.secondary_color_srgb
+            };
+            let (power_high, _) = compute_pulse_power_bounds(color, state.pct_high, state.pct_low);
+            scale_color_with_power(color, power_high)
+        }
+        LightPattern::Breathing => {
+            let linear_progress = if position < half_speed {
+                // High -> Low half-cycle
+                position as f32 / half_speed as f32
+            } else {
+                // Low -> High half-cycle
+                (position - half_speed) as f32 / half_speed as f32
+            }
+            .clamp(0.0, 1.0);
+
+            // Raised cosine / shifted sine easing (`0..1`) slows velocity near peaks and troughs
+            // so discrete PWM changes are spread smoothly across turnaround frames.
+            let easing = (std::f32::consts::PI * linear_progress - std::f32::consts::FRAC_PI_2)
+                .sin()
+                * 0.5
+                + 0.5;
+
+            let (power_high, power_low) =
+                compute_pulse_power_bounds(state.color_srgb, state.pct_high, state.pct_low);
+
+            // Interpolate in perceived brightness space, then convert back to linear power so both
+            // half-cycles feel visually uniform even when the trough floor lifts `power_low`.
+            let eff_max_pct = power_high.powf(1.0 / BRIGHTNESS_GAMMA);
+            let eff_min_pct = power_low.powf(1.0 / BRIGHTNESS_GAMMA);
+
+            let current_pct_perceived = if position < half_speed {
+                eff_max_pct - (eff_max_pct - eff_min_pct) * easing
+            } else {
+                eff_min_pct + (eff_max_pct - eff_min_pct) * easing
+            };
+
+            let power_factor = current_pct_perceived.powf(BRIGHTNESS_GAMMA);
+            let c_max = state
+                .color_srgb
+                .0
+                .max(state.color_srgb.1)
+                .max(state.color_srgb.2);
+
+            (
+                stabilize_pulse_channel(state.color_srgb.0, c_max, power_high, power_factor),
+                stabilize_pulse_channel(state.color_srgb.1, c_max, power_high, power_factor),
+                stabilize_pulse_channel(state.color_srgb.2, c_max, power_high, power_factor),
+            )
+        }
     }
-    .clamp(0.0, 1.0);
-
-    // Raised cosine / shifted sine easing (`0..1`) slows velocity near peaks and troughs
-    // so discrete PWM changes are spread smoothly across turnaround frames.
-    let easing =
-        (std::f32::consts::PI * linear_progress - std::f32::consts::FRAC_PI_2).sin() * 0.5 + 0.5;
-
-    let (power_high, power_low) =
-        compute_pulse_power_bounds(state.color_srgb, state.pct_high, state.pct_low);
-
-    // Interpolate in perceived brightness space, then convert back to linear power so both
-    // half-cycles feel visually uniform even when the trough floor lifts `power_low`.
-    let eff_max_pct = power_high.powf(1.0 / BRIGHTNESS_GAMMA);
-    let eff_min_pct = power_low.powf(1.0 / BRIGHTNESS_GAMMA);
-
-    let current_pct_perceived = if position < half_speed {
-        eff_max_pct - (eff_max_pct - eff_min_pct) * easing
-    } else {
-        eff_min_pct + (eff_max_pct - eff_min_pct) * easing
-    };
-
-    let power_factor = current_pct_perceived.powf(BRIGHTNESS_GAMMA);
-    let c_max = state
-        .color_srgb
-        .0
-        .max(state.color_srgb.1)
-        .max(state.color_srgb.2);
-
-    (
-        stabilize_pulse_channel(state.color_srgb.0, c_max, power_high, power_factor),
-        stabilize_pulse_channel(state.color_srgb.1, c_max, power_high, power_factor),
-        stabilize_pulse_channel(state.color_srgb.2, c_max, power_high, power_factor),
-    )
 }
 
 /// Hardware identification metadata for a connected Busylight USB HID interface.
@@ -361,6 +442,13 @@ impl Busylight {
         self.send();
     }
 
+    /// Sets the Kuando audio control byte (`buffer[8]`) on 65-byte Omega/Alpha devices only.
+    pub fn set_audio_byte(&mut self, byte: u8) {
+        if self.is_new_protocol {
+            self.buffer[8] = byte;
+        }
+    }
+
     /// Lights a solid color scaled by the configured perceptual brightness percentage (`0..=100`),
     /// clamped by `hardware_ceiling_for_color` so no channel clips above `100` and hue is preserved.
     pub fn light_pct(&mut self, r: u8, g: u8, b: u8, pct: u8) {
@@ -421,16 +509,31 @@ impl Busylight {
 /// Current target animation configuration read by the background pulse thread.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PulseState {
-    /// Whether the breathing pulse loop should actively modulate LED brightness.
+    /// Whether the animation loop should actively modulate LED output.
     pub active: bool,
-    /// Base unscaled sRGB color derived from the temperature color scale.
+    /// Animation waveform (`Breathing`, `Strobe`, `Alternating`, or `Signal`).
+    pub pattern: LightPattern,
+    /// Base unscaled sRGB color derived from temperature scale or alert primary color.
     pub color_srgb: (u8, u8, u8),
+    /// Secondary sRGB color used when `pattern == LightPattern::Alternating`.
+    pub secondary_color_srgb: (u8, u8, u8),
     /// Peak perceived brightness percentage (`0..=100`).
     pub pct_high: u8,
     /// Trough perceived brightness percentage (`0..=100`), subject to dynamic channel floor.
     pub pct_low: u8,
-    /// Duration of one complete peak -> trough -> peak breathing cycle in milliseconds.
+    /// Duration of one complete animation cycle in milliseconds.
     pub speed_ms: u64,
+    /// Flash count per group when `pattern == LightPattern::Signal` (clamped `1..=10`).
+    pub signal_flashes: u8,
+}
+
+/// Pending one-shot chime control shared between IPC commands and the background HID thread.
+#[derive(Debug, Clone, Default)]
+pub struct SoundState {
+    /// Audio byte to emit on the next HID write (`Some(byte)`), consumed once.
+    pub pending_byte: Option<u8>,
+    /// Deadline after which `AUDIO_MUTE_BYTE` is emitted to stop the chime.
+    pub mute_at: Option<Instant>,
 }
 
 /// Thread-safe facade owning the HID device, manual override flag, and background pulse worker.
@@ -441,6 +544,8 @@ pub struct BusylightController {
     pub manual_mode: Mutex<bool>,
     /// Shared animation state read every ~33ms by the pulse worker thread.
     pub pulse_state: Arc<Mutex<PulseState>>,
+    /// Shared one-shot chime state managed across active and idle worker loops.
+    pub sound_state: Arc<Mutex<SoundState>>,
 }
 
 impl BusylightController {
@@ -454,11 +559,15 @@ impl BusylightController {
             manual_mode: Mutex::new(false),
             pulse_state: Arc::new(Mutex::new(PulseState {
                 active: false,
+                pattern: LightPattern::Breathing,
                 color_srgb: (0, 0, 0),
+                secondary_color_srgb: (255, 255, 255),
                 pct_high: 100,
                 pct_low: 50,
                 speed_ms: 1000,
+                signal_flashes: 4,
             })),
+            sound_state: Arc::new(Mutex::new(SoundState::default())),
         });
 
         // Dedicated animation thread (~30 FPS when pulsing, 100ms idle poll with 20s keep-alive).
@@ -470,6 +579,17 @@ impl BusylightController {
 
             loop {
                 let state = pulse_ctrl.pulse_state.lock().unwrap().clone();
+                let (pending_audio, expired_mute) = {
+                    let mut sound = pulse_ctrl.sound_state.lock().unwrap();
+                    let pending = sound.pending_byte.take();
+                    let expired = if matches!(sound.mute_at, Some(t) if Instant::now() >= t) {
+                        sound.mute_at = None;
+                        true
+                    } else {
+                        false
+                    };
+                    (pending, expired)
+                };
 
                 if state.active {
                     if !was_active {
@@ -489,24 +609,37 @@ impl BusylightController {
                     // Emit every 33ms frame steadily without skipping repeated peak/trough values so
                     // the hardware PWM reset cadence stays uniform and never flashes brighter at turnaround.
                     if let Ok(mut bl) = pulse_ctrl.bl.lock() {
+                        if let Some(byte) = pending_audio {
+                            bl.set_audio_byte(byte);
+                        } else if expired_mute {
+                            bl.set_audio_byte(AUDIO_MUTE_BYTE);
+                        }
                         bl.light_raw(frame_voltage.0, frame_voltage.1, frame_voltage.2);
+                        // Switch to keep-playing (`0`) right after starting a tone so 30 FPS frames
+                        // do not stutter/restart the ringtone every 33ms.
+                        if let Some(byte) = pending_audio {
+                            if byte != AUDIO_MUTE_BYTE {
+                                bl.set_audio_byte(AUDIO_KEEP_PLAYING_BYTE);
+                            }
+                        }
                     }
 
                     thread::sleep(refresh_rate);
                 } else {
                     was_active = false;
 
-                    let needs_keepalive = pulse_ctrl
-                        .bl
-                        .lock()
-                        .map(|bl| bl.last_write.elapsed() >= KEEPALIVE_INTERVAL)
-                        .unwrap_or(false);
-
-                    if needs_keepalive {
-                        if let Ok(mut bl) = pulse_ctrl.bl.lock() {
-                            if bl.last_write.elapsed() >= KEEPALIVE_INTERVAL {
-                                bl.send(); // Refresh watchdog without altering current RGB color
+                    if let Ok(mut bl) = pulse_ctrl.bl.lock() {
+                        if let Some(byte) = pending_audio {
+                            bl.set_audio_byte(byte);
+                            bl.send();
+                            if byte != AUDIO_MUTE_BYTE {
+                                bl.set_audio_byte(AUDIO_KEEP_PLAYING_BYTE);
                             }
+                        } else if expired_mute {
+                            bl.set_audio_byte(AUDIO_MUTE_BYTE);
+                            bl.send();
+                        } else if bl.last_write.elapsed() >= KEEPALIVE_INTERVAL {
+                            bl.send(); // Refresh watchdog without altering current RGB color
                         }
                     }
 
@@ -560,17 +693,121 @@ impl BusylightController {
     ///
     /// Calling this repeatedly with identical parameters preserves the current cycle phase.
     pub fn set_pulse(&self, r: u8, g: u8, b: u8, pct_high: u8, pct_low: u8, speed_ms: u64) {
-        let new_state = PulseState {
-            active: true,
-            color_srgb: (r, g, b),
+        self.set_pattern(
+            LightPattern::Breathing,
+            (r, g, b),
+            (255, 255, 255),
             pct_high,
             pct_low,
             speed_ms,
+            4,
+        );
+    }
+
+    /// Starts or updates a generic light animation pattern if parameters have changed.
+    pub fn set_pattern(
+        &self,
+        pattern: LightPattern,
+        primary: (u8, u8, u8),
+        secondary: (u8, u8, u8),
+        pct_high: u8,
+        pct_low: u8,
+        speed_ms: u64,
+        signal_flashes: u8,
+    ) {
+        let new_state = PulseState {
+            active: true,
+            pattern,
+            color_srgb: primary,
+            secondary_color_srgb: secondary,
+            pct_high,
+            pct_low,
+            speed_ms,
+            signal_flashes,
         };
 
         let mut state = self.pulse_state.lock().unwrap();
         if *state != new_state {
             *state = new_state;
+        }
+    }
+
+    /// Drives the configured earthquake alert light pattern (`solid`, `pulse`, `fast_pulse`, `strobe`, `signal`, `alternating`).
+    pub fn set_alert_light(
+        &self,
+        pattern: &str,
+        primary: (u8, u8, u8),
+        secondary: (u8, u8, u8),
+        max_brightness: u8,
+        signal_flashes: u8,
+    ) {
+        match pattern {
+            "solid" => self.set_solid_pct(primary.0, primary.1, primary.2, max_brightness),
+            "pulse" => self.set_pattern(
+                LightPattern::Breathing,
+                primary,
+                secondary,
+                max_brightness,
+                max_brightness / 2,
+                2200,
+                4,
+            ),
+            "fast_pulse" => self.set_pattern(
+                LightPattern::Breathing,
+                primary,
+                secondary,
+                max_brightness,
+                max_brightness / 2,
+                900,
+                4,
+            ),
+            "strobe" => self.set_pattern(
+                LightPattern::Strobe,
+                primary,
+                secondary,
+                max_brightness,
+                0,
+                450,
+                4,
+            ),
+            "signal" => self.set_pattern(
+                LightPattern::Signal,
+                primary,
+                secondary,
+                max_brightness,
+                0,
+                440,
+                signal_flashes.clamp(1, 10),
+            ),
+            _ => self.set_pattern(
+                LightPattern::Alternating,
+                primary,
+                secondary,
+                max_brightness,
+                0,
+                700,
+                4,
+            ),
+        }
+    }
+
+    /// Plays a Kuando audible tone for `duration`, or continuously until `stop_sound()` when `None`.
+    pub fn play_alert_chime(&self, tone: &str, volume: u8, duration: Option<Duration>) {
+        let byte = ringtone_byte(tone, volume);
+        if byte == AUDIO_MUTE_BYTE {
+            return;
+        }
+        if let Ok(mut sound) = self.sound_state.lock() {
+            sound.pending_byte = Some(byte);
+            sound.mute_at = duration.map(|d| Instant::now() + d);
+        }
+    }
+
+    /// Immediately cancels any active alert chime and sends the mute byte on Omega/Alpha hardware.
+    pub fn stop_sound(&self) {
+        if let Ok(mut sound) = self.sound_state.lock() {
+            sound.mute_at = None;
+            sound.pending_byte = Some(AUDIO_MUTE_BYTE);
         }
     }
 
@@ -611,10 +848,13 @@ mod tests {
         // R must modulate cleanly within 0..=100 without clipping, while G=1,B=1 stay suppressed at 0.
         let state = PulseState {
             active: true,
+            pattern: LightPattern::Breathing,
             color_srgb: (255, 1, 1),
+            secondary_color_srgb: (255, 255, 255),
             pct_high: 100,
             pct_low: 50,
             speed_ms: 1500,
+            signal_flashes: 4,
         };
 
         assert_eq!(compute_pulse_frame(&state, 0), (100, 0, 0));
@@ -635,10 +875,13 @@ mod tests {
         // and R,G must stay within 13..=18 without dipping into the 1..=12 hardware flicker zone.
         let state = PulseState {
             active: true,
+            pattern: LightPattern::Breathing,
             color_srgb: (25, 25, 140),
+            secondary_color_srgb: (255, 255, 255),
             pct_high: 100,
             pct_low: 50,
             speed_ms: 1500,
+            signal_flashes: 4,
         };
 
         assert_eq!(compute_pulse_frame(&state, 0), (18, 18, 100));
@@ -659,20 +902,26 @@ mod tests {
 
         let state_diag = PulseState {
             active: true,
+            pattern: LightPattern::Breathing,
             color_srgb: color_29_3c,
+            secondary_color_srgb: (255, 255, 255),
             pct_high: 100,
             pct_low: 50,
             speed_ms: 1500,
+            signal_flashes: 4,
         };
         assert_eq!(compute_pulse_frame(&state_diag, 0), (100, 15, 0));
         assert_eq!(compute_pulse_frame(&state_diag, 750), (55, 13, 0));
 
         let state_half = PulseState {
             active: true,
+            pattern: LightPattern::Breathing,
             color_srgb: color_29_3c,
+            secondary_color_srgb: (255, 255, 255),
             pct_high: 50,
             pct_low: 25,
             speed_ms: 1500,
+            signal_flashes: 4,
         };
         assert_eq!(compute_pulse_frame(&state_half, 0), (90, 13, 0));
         assert_eq!(compute_pulse_frame(&state_half, 750), (50, 13, 0));
@@ -728,5 +977,90 @@ mod tests {
             assert!(d <= 100);
             prev = d;
         }
+    }
+
+    #[test]
+    fn test_strobe_and_alternating_patterns() {
+        let strobe = PulseState {
+            active: true,
+            pattern: LightPattern::Strobe,
+            color_srgb: (255, 0, 0),
+            secondary_color_srgb: (255, 255, 255),
+            pct_high: 100,
+            pct_low: 0,
+            speed_ms: 400,
+            signal_flashes: 4,
+        };
+        assert_eq!(compute_pulse_frame(&strobe, 0), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&strobe, 199), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&strobe, 200), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&strobe, 399), (0, 0, 0));
+
+        let alt = PulseState {
+            active: true,
+            pattern: LightPattern::Alternating,
+            color_srgb: (255, 0, 0),
+            secondary_color_srgb: (255, 255, 255),
+            pct_high: 100,
+            pct_low: 0,
+            speed_ms: 600,
+            signal_flashes: 4,
+        };
+        assert_eq!(compute_pulse_frame(&alt, 0), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&alt, 300), (100, 100, 100));
+    }
+
+    #[test]
+    fn test_signal_pattern_mmi_group_flashes() {
+        let signal = PulseState {
+            active: true,
+            pattern: LightPattern::Signal,
+            color_srgb: (255, 0, 0),
+            secondary_color_srgb: (255, 255, 255),
+            pct_high: 100,
+            pct_low: 0,
+            speed_ms: 440,
+            signal_flashes: 3,
+        };
+        // 3 flashes * 440ms slot = 1320ms burst + 1400ms pause = 2720ms total cycle.
+        assert_eq!(compute_pulse_frame(&signal, 0), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 219), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 220), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 439), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 440), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 660), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 880), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 1099), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 1100), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 2719), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&signal, 2720), (100, 0, 0));
+
+        // Clamp lower bound 0 -> 1 flash (cycle = 440 + 1400 = 1840ms).
+        let clamped_low = PulseState {
+            signal_flashes: 0,
+            ..signal.clone()
+        };
+        assert_eq!(compute_pulse_frame(&clamped_low, 0), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&clamped_low, 440), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&clamped_low, 1840), (100, 0, 0));
+
+        // Clamp upper bound 25 -> 10 flashes (cycle = 4400 + 1400 = 5800ms).
+        let clamped_high = PulseState {
+            signal_flashes: 25,
+            ..signal
+        };
+        assert_eq!(compute_pulse_frame(&clamped_high, 9 * 440), (100, 0, 0));
+        assert_eq!(compute_pulse_frame(&clamped_high, 10 * 440), (0, 0, 0));
+        assert_eq!(compute_pulse_frame(&clamped_high, 5800), (100, 0, 0));
+    }
+
+    #[test]
+    fn test_ringtone_byte_mapping_and_clamping() {
+        assert_eq!(ringtone_byte("open_office", 1), 137);
+        assert_eq!(ringtone_byte("kuando_train", 3), 171);
+        assert_eq!(ringtone_byte("buzz", 7), 223);
+        assert_eq!(ringtone_byte("buzz", 99), 223); // clamped to 7
+        assert_eq!(ringtone_byte("buzz", 0), AUDIO_MUTE_BYTE);
+        assert_eq!(ringtone_byte("unknown_tone", 5), AUDIO_MUTE_BYTE);
     }
 }

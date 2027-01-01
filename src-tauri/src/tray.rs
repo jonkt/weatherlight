@@ -23,21 +23,46 @@ const NIGHT_STAR_COORDS: &[(u32, u32)] = &[(2, 2), (8, 1), (13, 3), (5, 5), (11,
 /// Maximum UTF-16 code units permitted before the trailing NUL in Win32 `NOTIFYICONDATAW::szTip`.
 const WIN32_SZ_TIP_MAX_UNITS: usize = 127;
 
-/// Encodes `text` into a NUL-terminated `[u16; 128]` buffer for Win32 `NOTIFYICONDATAW::szTip`.
+/// Encodes `text` into a NUL-terminated fixed-size UTF-16 buffer `[u16; N]`.
 ///
-/// Caps at 127 UTF-16 code units (leaving index `<= 127` as `0`) and drops any trailing
-/// unpaired UTF-16 high surrogate so valid Unicode boundaries are preserved.
-pub fn encode_wide_sz_tip(text: &str) -> [u16; 128] {
-    let mut buf = [0u16; 128];
+/// Caps at `N - 1` UTF-16 code units and drops any trailing unpaired UTF-16 high surrogate so
+/// valid Unicode boundaries are preserved for `szTip`, `szInfoTitle`, and `szInfo`.
+pub fn encode_wide_fixed<const N: usize>(text: &str) -> [u16; N] {
+    let mut buf = [0u16; N];
+    if N == 0 {
+        return buf;
+    }
+    let max_units = N - 1;
     let mut len = 0usize;
-    for unit in text.encode_utf16().take(WIN32_SZ_TIP_MAX_UNITS) {
+    for unit in text.encode_utf16().take(max_units) {
         buf[len] = unit;
         len += 1;
     }
-    if len == WIN32_SZ_TIP_MAX_UNITS && (0xD800..=0xDBFF).contains(&buf[len - 1]) {
+    if len == max_units && len > 0 && (0xD800..=0xDBFF).contains(&buf[len - 1]) {
         buf[len - 1] = 0;
     }
     buf
+}
+
+/// Encodes `text` into a NUL-terminated `[u16; 128]` buffer for Win32 `NOTIFYICONDATAW::szTip`.
+pub fn encode_wide_sz_tip(text: &str) -> [u16; 128] {
+    debug_assert_eq!(WIN32_SZ_TIP_MAX_UNITS + 1, 128);
+    encode_wide_fixed::<128>(text)
+}
+
+/// Handles to earthquake-specific tray menu items toggled dynamically when an alert is active.
+#[derive(Clone)]
+pub struct TrayMenuHandles {
+    /// Opens the upstream GeoNet/EMSC/USGS event page for the active alert.
+    pub view_quake: MenuItem<tauri::Wry>,
+    /// Dismisses the active earthquake alert until another qualifying quake occurs.
+    pub dismiss_quake: MenuItem<tauri::Wry>,
+}
+
+/// Enables or disables the earthquake tray menu items according to whether an alert is active.
+pub fn set_quake_menu_active(handles: &TrayMenuHandles, active: bool) {
+    let _ = handles.view_quake.set_enabled(active);
+    let _ = handles.dismiss_quake.set_enabled(active);
 }
 
 #[cfg(target_os = "windows")]
@@ -47,6 +72,8 @@ mod win32_tooltip {
 
     const NIM_MODIFY: u32 = 0x0000_0001;
     const NIF_TIP: u32 = 0x0000_0004;
+    const NIF_INFO: u32 = 0x0000_0010;
+    const NIIF_WARNING: u32 = 0x0000_0002;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -99,13 +126,8 @@ mod win32_tooltip {
         fn Shell_NotifyIconW(dw_message: u32, lp_data: *mut NotifyIconDataW) -> i32;
     }
 
-    /// Re-applies `text` via `Shell_NotifyIconW(NIM_MODIFY)` with `cbSize = size_of::<NotifyIconDataW>()`.
-    ///
-    /// `tray-icon 0.21.3` leaves `NOTIFYICONDATAW.cbSize = 0` via `zeroed()`, which causes Windows Shell
-    /// to interpret `szTip` using the legacy 64-WCHAR ceiling instead of the full 128-WCHAR buffer.
-    pub(super) fn apply_win32_wide_tooltip(text: &str) {
+    fn with_current_tray_nid(configure: impl Fn(&mut NotifyIconDataW)) {
         let class_name: Vec<u16> = "tray_icon_app\0".encode_utf16().collect();
-        let tip = super::encode_wide_sz_tip(text);
         let current_pid = unsafe { GetCurrentProcessId() };
         let mut prev_hwnd: *mut c_void = std::ptr::null_mut();
 
@@ -135,8 +157,7 @@ mod win32_tooltip {
                 nid.cb_size = size_of::<NotifyIconDataW>() as u32;
                 nid.h_wnd = hwnd;
                 nid.u_id = u_id;
-                nid.u_flags = NIF_TIP;
-                nid.sz_tip = tip;
+                configure(&mut nid);
 
                 if unsafe { Shell_NotifyIconW(NIM_MODIFY, &mut nid) } != 0 {
                     return;
@@ -144,11 +165,43 @@ mod win32_tooltip {
             }
         }
     }
+
+    /// Re-applies `text` via `Shell_NotifyIconW(NIM_MODIFY)` with `cbSize = size_of::<NotifyIconDataW>()`.
+    ///
+    /// `tray-icon 0.21.3` leaves `NOTIFYICONDATAW.cbSize = 0` via `zeroed()`, which causes Windows Shell
+    /// to interpret `szTip` using the legacy 64-WCHAR ceiling instead of the full 128-WCHAR buffer.
+    pub(super) fn apply_win32_wide_tooltip(text: &str) {
+        let tip = super::encode_wide_sz_tip(text);
+        with_current_tray_nid(|nid| {
+            nid.u_flags = NIF_TIP;
+            nid.sz_tip = tip;
+        });
+    }
+
+    /// Emits a Windows shell toast/balloon notification via `Shell_NotifyIconW(NIM_MODIFY)` + `NIF_INFO`.
+    /// Works for standalone portable `.exe` builds without requiring an installed Start Menu AUMID.
+    pub(super) fn show_win32_notification(title: &str, body: &str) {
+        let title_w = super::encode_wide_fixed::<64>(title);
+        let body_w = super::encode_wide_fixed::<256>(body);
+        with_current_tray_nid(|nid| {
+            nid.u_flags = NIF_INFO;
+            nid.sz_info_title = title_w;
+            nid.sz_info = body_w;
+            nid.dw_info_flags = NIIF_WARNING;
+            nid.u_timeout_or_version = 10_000;
+        });
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod win32_tooltip {
     pub(super) fn apply_win32_wide_tooltip(_text: &str) {}
+    pub(super) fn show_win32_notification(_title: &str, _body: &str) {}
+}
+
+/// Shows a native Windows notification attached to the system tray icon.
+pub fn show_tray_notification(_app_handle: &AppHandle, title: &str, body: &str) {
+    win32_tooltip::show_win32_notification(title, body);
 }
 
 /// Updates the hover tooltip string of the `"main"` system tray icon.
@@ -166,9 +219,23 @@ pub fn update_tray_tooltip(app_handle: &AppHandle, text: &str) {
 /// - **Settings**: opens and focuses the Settings window.
 /// - **Start with Windows**: toggles OS login autostart and persists `AppConfig::auto_start`.
 /// - **Quit**: terminates the background process cleanly.
-pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+pub fn create_tray(app_handle: &AppHandle) -> Result<TrayMenuHandles, Box<dyn std::error::Error>> {
     let refresh_i = MenuItem::with_id(app_handle, "refresh", "Refresh", true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app_handle, "settings", "Settings", true, None::<&str>)?;
+    let view_quake_i = MenuItem::with_id(
+        app_handle,
+        "view_quake",
+        "View Earthquake Details",
+        false,
+        None::<&str>,
+    )?;
+    let dismiss_quake_i = MenuItem::with_id(
+        app_handle,
+        "dismiss_quake",
+        "Dismiss Earthquake Alert",
+        false,
+        None::<&str>,
+    )?;
 
     let autostart_enabled = app_handle.autolaunch().is_enabled().unwrap_or(false);
     let autostart_i = CheckMenuItem::with_id(
@@ -181,7 +248,17 @@ pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Err
     )?;
     let quit_i = MenuItem::with_id(app_handle, "quit", "Quit", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app_handle, &[&refresh_i, &settings_i, &autostart_i, &quit_i])?;
+    let menu = Menu::with_items(
+        app_handle,
+        &[
+            &refresh_i,
+            &settings_i,
+            &view_quake_i,
+            &dismiss_quake_i,
+            &autostart_i,
+            &quit_i,
+        ],
+    )?;
 
     // Embed default PNG icon at compile time; replaced immediately once the first fetch completes.
     let icon_bytes = include_bytes!("../icons/icon.png");
@@ -204,6 +281,12 @@ pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Err
             }
             "settings" => {
                 crate::show_settings_window(app);
+            }
+            "view_quake" => {
+                let _ = app.emit("open_quake_url", ());
+            }
+            "dismiss_quake" => {
+                let _ = app.emit("dismiss_quake_alert", ());
             }
             "autostart" => {
                 let al = app.autolaunch();
@@ -245,7 +328,10 @@ pub fn create_tray(app_handle: &AppHandle) -> Result<(), Box<dyn std::error::Err
 
     win32_tooltip::apply_win32_wide_tooltip("WeatherLight");
 
-    Ok(())
+    Ok(TrayMenuHandles {
+        view_quake: view_quake_i,
+        dismiss_quake: dismiss_quake_i,
+    })
 }
 
 /// Evaluates whether pixel `(x, y)` lies outside the 2px rounded corner mask.
@@ -273,8 +359,12 @@ fn is_corner_clipped(x: u32, y: u32, width: u32, height: u32, radius: f32) -> bo
 /// Renders the raw RGBA pixel buffer `(bytes, width, height)` for the 16x16 tray icon.
 ///
 /// Separated from Tauri's `TrayIcon::set_icon` handle so rendering geometry, corner transparency,
-/// and night-mode star overlays can be verified directly via unit tests.
-pub fn render_tray_icon_rgba(color: Rgba<u8>, is_night_mode: bool) -> (Vec<u8>, u32, u32) {
+/// night-mode star overlays, and earthquake alert rings can be verified directly via unit tests.
+pub fn render_tray_icon_rgba_with_alert(
+    color: Rgba<u8>,
+    is_night_mode: bool,
+    alert_color: Option<Rgba<u8>>,
+) -> (Vec<u8>, u32, u32) {
     let width = TRAY_ICON_SIZE;
     let height = TRAY_ICON_SIZE;
     let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(width, height);
@@ -286,6 +376,14 @@ pub fn render_tray_icon_rgba(color: Rgba<u8>, is_night_mode: bool) -> (Vec<u8>, 
     for (x, y, pixel) in img.enumerate_pixels_mut() {
         if is_corner_clipped(x, y, width, height, TRAY_CORNER_RADIUS) {
             *pixel = bg_transparent;
+            continue;
+        }
+
+        if let Some(alert) = alert_color {
+            // Paint crisp white inner warning ring around the alert color swatch.
+            let on_ring = (x == 2 || x == width - 3) && (2..height - 2).contains(&y)
+                || (y == 2 || y == height - 3) && (2..width - 2).contains(&x);
+            *pixel = if on_ring { star_white } else { alert };
             continue;
         }
 
@@ -305,11 +403,24 @@ pub fn render_tray_icon_rgba(color: Rgba<u8>, is_night_mode: bool) -> (Vec<u8>, 
     (img.into_raw(), width, height)
 }
 
-/// Regenerates the system tray icon using the temperature `hex_color` and night-mode state.
-pub fn update_tray_icon(app_handle: &AppHandle, hex_color: &str, is_night_mode: bool) {
+/// Renders the standard weather swatch RGBA buffer without an earthquake alert overlay.
+pub fn render_tray_icon_rgba(color: Rgba<u8>, is_night_mode: bool) -> (Vec<u8>, u32, u32) {
+    render_tray_icon_rgba_with_alert(color, is_night_mode, None)
+}
+
+/// Regenerates the system tray icon using the temperature `hex_color`, night-mode state,
+/// and optional active earthquake alert color override.
+pub fn update_tray_icon(
+    app_handle: &AppHandle,
+    hex_color: &str,
+    is_night_mode: bool,
+    alert_hex: Option<&str>,
+) {
     if let Some(tray) = app_handle.tray_by_id("main") {
         if let Some(color) = hex_to_rgba(hex_color) {
-            let (rgba_raw, width, height) = render_tray_icon_rgba(color, is_night_mode);
+            let alert_color = alert_hex.and_then(hex_to_rgba);
+            let (rgba_raw, width, height) =
+                render_tray_icon_rgba_with_alert(color, is_night_mode, alert_color);
             let icon = tauri::image::Image::new_owned(rgba_raw, width, height);
             let _ = tray.set_icon(Some(icon));
         }
@@ -384,6 +495,32 @@ mod tests {
             String::from_utf16(&buf_over[..nul_pos]).unwrap(),
             "a".repeat(126)
         );
+    }
+
+    #[test]
+    fn test_encode_wide_fixed_notification_buffers() {
+        let title_buf = encode_wide_fixed::<64>("Earthquake Nearby");
+        assert_eq!(title_buf[63], 0);
+        let title_len = title_buf.iter().position(|&u| u == 0).unwrap();
+        assert_eq!(
+            String::from_utf16(&title_buf[..title_len]).unwrap(),
+            "Earthquake Nearby"
+        );
+
+        let long_body = "x".repeat(300);
+        let body_buf = encode_wide_fixed::<256>(&long_body);
+        assert_eq!(body_buf[255], 0);
+        assert_eq!(body_buf.iter().position(|&u| u == 0).unwrap(), 255);
+    }
+
+    #[test]
+    fn test_render_tray_icon_alert_ring() {
+        let swatch = Rgba([0, 200, 100, 255]);
+        let alert = Rgba([255, 0, 0, 255]);
+        let (buf, width, _height) = render_tray_icon_rgba_with_alert(swatch, true, Some(alert));
+        assert_eq!(pixel_at(&buf, width, 2, 2), [255, 255, 255, 255]); // white ring
+        assert_eq!(pixel_at(&buf, width, 8, 8), [255, 0, 0, 255]); // alert fill
+        assert_eq!(pixel_at(&buf, width, 0, 0), [0, 0, 0, 0]); // rounded corner clipped
     }
 
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]

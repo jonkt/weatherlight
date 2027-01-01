@@ -38,6 +38,12 @@ pub struct WeatherState {
     pub precip_summary: Option<String>,
     /// Human-readable location label returned by geocoding or IP lookup (e.g., `"Havelock North, ..."`).
     pub location_name: String,
+    /// Resolved latitude in decimal degrees (used for regional earthquake monitoring).
+    #[serde(default)]
+    pub lat: Option<f64>,
+    /// Resolved longitude in decimal degrees (used for regional earthquake monitoring).
+    #[serde(default)]
+    pub lon: Option<f64>,
     /// UTC sunrise/sunset timestamps used for night-mode detection and settings display.
     pub sun_times: SunTimes,
     /// `true` when the active schedule (sunrise..sunset or custom off-hours) is currently in effect.
@@ -144,4 +150,93 @@ pub struct ManualState {
     pub pulse_speed: u64,
     /// Maximum LED brightness percentage (`0..=100`).
     pub max_brightness: u8,
+}
+
+/// Normalized earthquake event produced by USGS, EMSC, JMA, or GeoNet.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EarthquakeEvent {
+    /// Source-prefixed unique event ID (e.g., `"geonet:2027p001127"`).
+    pub id: String,
+    /// Upstream catalog name (`"USGS"`, `"EMSC"`, `"JMA"`, or `"GeoNet"`).
+    pub source: String,
+    /// Origin timestamp in UTC.
+    pub time: DateTime<Utc>,
+    /// Reported earthquake magnitude (preferred/moment/local scale from provider).
+    pub magnitude: f64,
+    /// Hypocentral depth in kilometers (`>= 0.0`).
+    pub depth_km: f64,
+    /// Epicenter latitude in decimal degrees.
+    pub lat: f64,
+    /// Epicenter longitude in decimal degrees.
+    pub lon: f64,
+    /// Great-circle surface distance from the user's configured location in kilometers.
+    pub distance_km: f64,
+    /// Estimated local Modified Mercalli Intensity (Allen, Wald & Worden 2012).
+    pub estimated_mmi: f64,
+    /// Plain-language shaking descriptor derived from `estimated_mmi`.
+    pub shaking_label: String,
+    /// Human-readable region or locality description.
+    pub place: String,
+    /// Link to the upstream event detail page, if available.
+    pub url: Option<String>,
+    /// Whether this event satisfies the user's active earthquake alert filter.
+    pub matches_criteria: bool,
+}
+
+/// Cached earthquake monitoring state shared across the tray menu, Configuration feed, and Diagnostics.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EarthquakeState {
+    /// Provider name that produced `events` (e.g., `"USGS"`, `"EMSC"`, `"JMA"`, or `"GeoNet"`).
+    pub source_name: String,
+    /// Timestamp when the earthquake feed was last refreshed.
+    pub last_updated: DateTime<Utc>,
+    /// Recent normalized earthquake events (newest first).
+    pub events: Vec<EarthquakeEvent>,
+    /// Currently active un-dismissed alert within `quake_alert_duration_min`, if any.
+    pub active_alert: Option<EarthquakeEvent>,
+    /// Last fetch error message, if the most recent refresh failed.
+    pub error: Option<String>,
+}
+
+fn default_signal_flashes() -> u8 {
+    4
+}
+
+fn default_distance_unit() -> String {
+    "km".to_string()
+}
+
+/// Payload sent from Diagnostics Mode to preview the configured earthquake light/tone/toast alert.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ManualQuakeTest {
+    /// Pattern key (`"solid"`, `"pulse"`, `"fast_pulse"`, `"strobe"`, `"signal"`, `"alternating"`).
+    pub light_pattern: String,
+    /// Primary hex color (e.g., `"#ff0000"`).
+    pub color: String,
+    /// Secondary hex color for `"alternating"` mode (e.g., `"#ffffff"`).
+    pub secondary_color: String,
+    /// Base brightness percentage (`10..=100`).
+    pub max_brightness: u8,
+    /// When `true`, forces `100%` brightness during the alert preview.
+    pub full_brightness: bool,
+    /// Whether to play the Busylight chime during the preview.
+    pub sound_enabled: bool,
+    /// Kuando built-in ringtone identifier.
+    pub sound_tone: String,
+    /// Kuando hardware volume (`1..=7`).
+    pub sound_volume: u8,
+    /// Duration in seconds for the preview tone (`0` = continuous until stopped/manual exit).
+    #[serde(default)]
+    pub sound_duration_sec: u64,
+    /// Number of flashes per burst when previewing the `"signal"` pattern.
+    #[serde(default = "default_signal_flashes")]
+    pub signal_flashes: u8,
+    /// Distance unit used in the sample Windows notification (`"km"` or `"mi"`).
+    #[serde(default = "default_distance_unit")]
+    pub distance_unit: String,
+    /// Whether to also emit a test Windows notification.
+    pub notify_windows: bool,
 }

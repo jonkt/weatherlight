@@ -8,15 +8,17 @@ This document is optimized for AI agents and future engineers developing and mai
 
 | Path | Responsibility | Key Entrypoints / Symbols |
 |---|---|---|
-| `src-tauri/src/lib.rs` | App lifecycle, scheduler, Tauri IPC bridge | `AppState`, `run()`, `update_weather_pipeline()`, `format_tooltip_temp_line()`, `format_tray_tooltip()`, `apply_lighting_target()`, `set_manual_mode_state()`, `show_settings_window()` |
+| `src-tauri/src/lib.rs` | App lifecycle, scheduler, alert precedence, Tauri IPC bridge | `AppState`, `run()`, `update_weather_pipeline()`, `update_earthquake_pipeline()`, `sync_runtime_states()`, `format_tray_tooltip_with_quake()`, `format_tooltip_temp_line()`, `format_tray_tooltip()`, `apply_lighting_target()`, `set_manual_mode_state()`, `show_settings_window()` |
 | `src-tauri/src/color.rs` | `-50°C..+70°C` palette, interpolation, hex parsing | `COLOR_SCALE`, `calculate_weather_color()`, `hex_to_rgb()`, `hex_to_rgba()` |
-| `src-tauri/src/models.rs` | Shared camelCase JSON DTOs across IPC | `SunTimes`, `WeatherState`, `ProviderFeedSnapshot`, `ForecastItem`, `LocationDetectResult`, `LocationValidationResult`, `DeviceInfoResult`, `ManualState` |
-| `src-tauri/src/config.rs` | Persistent config (`config.json`) & unit conversion | `AppConfig`, `AppConfig::requires_api_key()`, `load_config()`, `save_config()`, `get_config_path()`, `AppConfig::format_temperature()` |
-| `src-tauri/src/busylight.rs` | USB HID packet driver & 30 FPS pulse worker | `Busylight`, `BusylightController`, `PulseState`, `compute_pulse_power_bounds()`, `compute_pulse_frame()`, `scale_color_with_power()` |
+| `src-tauri/src/models.rs` | Shared camelCase JSON DTOs across IPC | `SunTimes`, `WeatherState`, `ProviderFeedSnapshot`, `ForecastItem`, `EarthquakeEvent`, `EarthquakeState`, `ManualQuakeTest`, `LocationDetectResult`, `LocationValidationResult`, `DeviceInfoResult`, `ManualState` |
+| `src-tauri/src/config.rs` | Persistent config (`config.json`) & unit conversion | `AppConfig`, `AppConfig::requires_api_key()`, `AppConfig::format_temperature()`, `AppConfig::format_distance()`, `load_config()`, `save_config()`, `get_config_path()` |
+| `src-tauri/src/busylight.rs` | USB HID packet driver, 30 FPS patterns & one-shot chimes | `Busylight`, `BusylightController`, `LightPattern`, `PulseState`, `SoundState`, `ringtone_byte()`, `compute_pulse_power_bounds()`, `compute_pulse_frame()`, `scale_color_with_power()` |
 | `src-tauri/src/weather.rs` | IP geolocation, geocoding, Open-Meteo / OWM / Smart Blend feeds | `WeatherService`, `blend_weather_states()`, `blend_precip_prob()`, `blend_precip_rate()`, `evaluate_forecast_precip()`, `format_relative_clock()`, `evaluate_night_state()`, `check_is_night_at()`, `check_is_custom_night_at()`, `parse_hhmm_time()`, `horizon_hours_openmeteo()`, `horizon_blocks_owm()`, `is_precip_triggered()`, `classify_precip_label()`, `format_precip_alert()` |
-| `src-tauri/src/tray.rs` | System tray menu, autostart sync, 16x16 RGBA icon | `create_tray()`, `update_tray_tooltip()`, `encode_wide_sz_tip()`, `update_tray_icon()`, `render_tray_icon_rgba()` |
-| `src/api.js` | Frontend `window.api` Tauri IPC wrapper | `getSettings`, `saveSettings`, `applyManualState`, `onBusylightStatus`, `onSettingsWindowClosed`, `onSettingsWindowOpened`, etc. |
-| `src/settings.html` & `src/settings.js` | Settings & Diagnostics WebView UI | DOM IDs preserved for bindings; single `ResizeObserver`; `resetSettingsWindow()` + `formSessionGen` lifecycle guard; 5-section modular layout |
+| `src-tauri/src/earthquake.rs` | USGS / EMSC / JMA / GeoNet clients & Allen–Wald–Worden MMI model | `EarthquakeService`, `haversine_distance_km()`, `estimate_local_mmi()`, `mmi_shaking_label()`, `is_in_new_zealand()`, `is_in_north_america()`, `is_in_japan()`, `parse_iso6709_cod()`, `parse_jma_list_json()`, `event_matches_config()`, `select_active_alert()`, `format_quake_tooltip_line()` |
+| `src-tauri/src/tray.rs` | System tray menu, autostart sync, 16x16 icon, Win32 notifications | `TrayMenuHandles`, `create_tray()`, `set_quake_menu_active()`, `update_tray_tooltip()`, `show_tray_notification()`, `encode_wide_fixed()`, `encode_wide_sz_tip()`, `update_tray_icon()`, `render_tray_icon_rgba_with_alert()` |
+| `src/api.js` | Frontend `window.api` Tauri IPC wrapper | `getSettings`, `saveSettings`, `getEarthquakeState`, `refreshEarthquakeState`, `dismissEarthquakeAlert`, `testEarthquakeAlert`, `applyManualState`, lifecycle listeners |
+| `src/earthquake_ui.js` | Earthquake feed table & Diagnostics status helpers | `formatQuakeDistance`, `formatQuakeDepth`, `renderEarthquakeFeed`, `renderDiagnosticsQuakeStatus` |
+| `src/settings.html` & `src/settings.js` | 4-tab Settings & Diagnostics WebView UI | Tabs: `Configuration`, `Weather Preferences`, `Earthquake Preferences`, `Diagnostics`; single `ResizeObserver` capped to screen height; `formSessionGen` guard |
 
 ---
 
@@ -78,13 +80,20 @@ This document is optimized for AI agents and future engineers developing and mai
 - **IPC Field Name Stability**: Keep `#[serde(rename_all = "camelCase")]` (and exact Tauri command arg names like `state_payload` -> `statePayload`) synchronized between `models.rs`, `config.rs`, `lib.rs`, and `src/api.js`.
 - **Single `ResizeObserver` in UI**: Only register one `ResizeObserver` in `settings.js` during initialization, observing `.container` and measuring `container.getBoundingClientRect().height` + `body` vertical padding (never `document.documentElement.scrollHeight`, which clamps to `>= window.innerHeight` and prevents shrinking after tall views like Diagnostics close); never instantiate observers inside state-refresh helpers.
 
+6. **Earthquake Alerts, Audible Tones & Portable Notifications (`earthquake.rs`, `busylight.rs`, `tray.rs`, `lib.rs`)**:
+   - Auto provider selection routes NZ to GeoNet, Japan to JMA (`parse_jma_list_json` deduplicating by `eid`, preferring `en_anm`, and parsing ISO 6709 `cod` strings), North America (US/AK/HI/CA/MX/Caribbean) to USGS, and Europe/Australia/global to EMSC (which aggregates Geoscience Australia `AUST` and European networks), with automatic fallback. Always parse EMSC's positive `properties.depth` (not negated `geometry.coordinates[2]`) and handle `HTTP 204`.
+   - Distance unit (`quake_distance_unit`: `"km"` or `"mi"`) is independent of temperature unit (`unit`: `"C"` or `"F"`).
+   - `estimate_local_mmi()` implements **Allen, Wald & Worden (2012)** Table 3 (hypocentral distance model) so `"felt"` mode filters on shaking at the user's location rather than epicentral MMI. `LightPattern::Signal` conveys rounded local MMI (`1..=10`) via maritime group-flashing bursts (`220ms ON / 220ms OFF`, `1400ms` pause).
+   - Busylight `buffer[8]` audio tones apply strictly on 65-byte Omega/Alpha reports (`is_new_protocol == true`): write `base + vol` once, switch to `0` (`AUDIO_KEEP_PLAYING_BYTE`) so 30 FPS frames do not restart the ringtone, and mute to `128` (`AUDIO_MUTE_BYTE`) after `quake_sound_duration_sec` (or continuously until expiry/dismissal/disable/manual-exit when `0`) across both active and idle worker branches.
+   - Windows toast notifications use `Shell_NotifyIconW(NIM_MODIFY)` + `NIF_INFO` (`cbSize = 976`) so standalone portable `.exe` builds display notifications without requiring an installed Start Menu AUMID.
+
 ---
 
 ## Testing & Verification Protocols
 
 1. **Automated Rust Unit Tests (`cargo test`)**:
    - Run `cargo test` inside `z:\projects\weatherlight\src-tauri`.
-   - Covers `color.rs` (hex parsing, extreme clamping, `29.3°C` rounding), `config.rs` (defaults, partial JSON deserialization, `requires_api_key`, `°C`/`°F` math), `busylight.rs` (`0..=100` hardware PWM ceiling, `40°C`/`-19°C`/`29.3°C` pulse curves free of `1..=12` flicker zone, ratio cap, `degamma` monotonicity), `weather.rs` (GMT timestamps, wrapped UTC day/night checks, OWM/Open-Meteo horizons, precipitation thresholds/intensity classification/day-qualified `until`/`at`, phase transitions, `"Rain"`/`"Light rain"` symmetry, and `indefinitely` alert formatting, `"both"` Smart Blend alignment & consensus probability weighting), `tray.rs` (16x16 geometry, corner transparency, night-mode stars, 128-WCHAR `NOTIFYICONDATAW` size & UTF-16 `szTip` packing), and `lib.rs` (stacked tooltip formatting including horizon-aware temp labels via `format_tooltip_temp_line`, >64-char preservation, 127-UTF-16 truncation guard, Fahrenheit, precipitation alerts & `-0°C` guard).
+   - Covers `color.rs`, `config.rs` (including earthquake defaults/roundtrip/decoupled `format_distance`), `busylight.rs` (including `Strobe`/`Alternating`/`Signal` waveforms and `ringtone_byte`), `weather.rs`, `earthquake.rs` (Haversine, Allen–Wald–Worden calibration, USGS/EMSC/JMA/GeoNet JSON fixtures, ISO 6709 parsing, regional routing boxes, filtering & alert selection), `tray.rs` (`encode_wide_fixed`, alert ring rendering, `NOTIFYICONDATAW` size), and `lib.rs` (stacked tooltips with horizon-aware temp labels, active quake line, 127-UTF-16 ceiling guard & `-0°C` guard).
    - Reference fixtures in root: `Temperature Color Mappings.txt`, `supported.json`, and `generate_scale.js`.
 
 2. **Live Dev / Release Verification**:
